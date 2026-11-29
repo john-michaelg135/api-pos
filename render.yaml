@@ -80,6 +80,11 @@ services:
       # At least 32 characters; give the same value to the SCMS team. Unset = off.
       - key: SCMS_SERVICE_KEY
         sync: false
+      # Shared secret HRMS sends as "Authorization: Bearer <key>" on
+      # GET /api-pos/integrations/hrms/cashier-sales. Those routes take only this key.
+      # At least 32 characters; give the same value to the HRMS team. Unset = off.
+      - key: HRMS_SERVICE_KEY
+        sync: false
 
       # ── Audit logs (shared API gateway, "pos" Caller) ──
       # Rollout switch. "false" means zero outbound audit calls; set it back to

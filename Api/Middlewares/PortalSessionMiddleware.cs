@@ -64,6 +64,16 @@ public sealed class PortalSessionMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        // HRMS routes take only the HRMS service key: no staff session, no other system's key.
+        if (HrmsServiceAuth.IsServiceRoute(context.Request.Path) && !HttpMethods.IsOptions(context.Request.Method))
+        {
+            if (HrmsServiceAuth.TryAuthenticate(context, _configuration, _logger))
+                await _next(context);
+            else
+                await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "A valid HRMS service key is required.");
+            return;
+        }
+
         var requiredModule = GetRequiredModule(context.Request.Path, context.Request.Method);
         if (requiredModule is null)
         {

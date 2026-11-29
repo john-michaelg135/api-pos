@@ -98,6 +98,7 @@ builder.Services.AddScoped<IReconciliationService, ReconciliationService>(); // 
 builder.Services.AddHostedService<ReconciliationSweepBackgroundService>(); // auto-retry failed SCM status callbacks
 builder.Services.AddScoped<IShiftAutoCloseService, ShiftAutoCloseService>();
 builder.Services.AddScoped<ScmsLocationSyncService>(); // pushes POS branches to SCMS
+builder.Services.AddScoped<HrmsCashierSalesService>(); // cashier sales for HRMS (HRMS_SERVICE_KEY)
 builder.Services.AddScoped<TransferReceivingService>(); // Receive Stock for SCMS deliveries
 builder.Services.AddScoped<StockRequestService>(); // branch stock requests to IMS (STOCK-REQUEST-INTEGRATION.md)
 builder.Services.AddHostedService<StockRequestSenderBackgroundService>(); // re-send requests IMS hasn't acknowledged
