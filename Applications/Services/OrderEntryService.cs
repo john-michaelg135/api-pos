@@ -522,7 +522,8 @@ public class OrderEntryService : IOrderEntryService
             throw new InvalidOperationException("Notes / customization is required for institutional orders.");
 
         // Validate all variation IDs and calculate the total product weight. Variation
-        // names are the source of truth for package sizes (for example, SKU|Pouch|500g).
+        // names are the source of truth for package sizes (for example, SKU|Pouch|500g
+        // or SKU|Jar|301 ML).
         var variationIds = dto.Items.Select(item => item.VariationId).Distinct().ToList();
         var variations = await _db.ProductVariations
             .Where(variation => variationIds.Contains(variation.VariationId))
@@ -707,7 +708,7 @@ public class OrderEntryService : IOrderEntryService
     {
         var match = Regex.Match(
             variationName ?? string.Empty,
-            @"(?<value>\d+(?:[.,]\d+)?)\s*(?<unit>kg|g)\b",
+            @"(?<value>\d+(?:[.,]\d+)?)\s*(?<unit>kg|g|ml|l)\b",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         if (!match.Success ||
@@ -721,7 +722,10 @@ public class OrderEntryService : IOrderEntryService
             return null;
         }
 
-        return match.Groups["unit"].Value.Equals("kg", StringComparison.OrdinalIgnoreCase)
+        // Volume-sized IMS products (for example SKU|Jar|301 ML) count 1 mL as 1 g,
+        // so 1 L counts as 1 kg toward the institutional minimum.
+        var unit = match.Groups["unit"].Value.ToLowerInvariant();
+        return unit is "kg" or "l"
             ? value
             : value / 1000m;
     }
