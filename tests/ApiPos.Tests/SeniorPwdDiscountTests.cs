@@ -270,7 +270,9 @@ public class SeniorPwdDiscountTests
         var noType = Sale((11, 1)); noType.SeniorPwdType = null;
         var noId = Sale((11, 1)); noId.SeniorPwdId = " ";
         var noName = Sale((11, 1)); noName.SeniorPwdName = null;
-        foreach (var bad in new[] { noType, noId, noName })
+        var tooShort = Sale((11, 1)); tooShort.SeniorPwdId = "12-";
+        var symbols = Sale((11, 1)); symbols.SeniorPwdId = "12/3456#789";
+        foreach (var bad in new[] { noType, noId, noName, tooShort, symbols })
             await Assert.ThrowsAsync<InvalidOperationException>(() => pos.Orders.CreateOrderAsync(bad));
     }
 
