@@ -102,4 +102,41 @@ public class ShiftCashPostgresTests
             Assert.Equal(0m, closed.NonCashSales);
         }
     }
+
+    [Fact]
+    public async Task Change_a_customer_lets_the_store_keep_stays_in_the_expected_cash()
+    {
+        if (string.IsNullOrWhiteSpace(Server)) return;
+        await using var scratch = new Scratch(Server);
+        await using (var setup = scratch.Context()) await setup.Database.MigrateAsync();
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+        var opened = today.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc).AddHours(-8).AddMinutes(5);
+
+        await using (var db = scratch.Context())
+        {
+            db.Locations.Add(new Location { LocationId = 8, LocationName = "Makati Branch", CreatedAt = DateTime.UtcNow });
+            db.StartingCashEntries.Add(new StartingCash
+            {
+                Id = 1, AuthUserId = "portal-cashier-7", CashierName = "Ana Cruz", LocationId = 8,
+                BusinessDate = today, Amount = 500m, CreatedAt = opened,
+            });
+            Sale(db, opened.AddMinutes(1), "Cash", 450m, 500m);     // ₱50 change, given back
+            Sale(db, opened.AddMinutes(2), "Cash", 120m, 200m);     // ₱80 change, kept
+            var kept = db.ChangeTracker.Entries<Order>().Select(e => e.Entity).Single(o => o.TotalAmount == 120m);
+            kept.ChangeAmount = 0m;
+            kept.KeptChange = 80m;
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = scratch.Context())
+        {
+            var open = (await ShiftCashCalculator.CalculateAsync(db, [1], DateTime.UtcNow))[1];
+            Assert.Equal(570m, open.CashSales);
+            Assert.Equal(50m, open.ChangeGiven);
+            Assert.Equal(80m, open.KeptChange);
+            Assert.Equal(700m, open.CashTendered);
+            Assert.Equal(500m + 570m + 80m, open.ExpectedCash(500m)); // the kept ₱80 is not an overage
+        }
+    }
 }

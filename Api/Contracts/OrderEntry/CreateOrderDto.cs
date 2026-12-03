@@ -13,6 +13,8 @@ public class CreateOrderDto
     public bool ApplyPwdDiscount { get; set; } = false;
     public decimal? AmountTendered { get; set; }
     public decimal? ChangeAmount { get; set; }
+    /// <summary>Cash only: the customer lets the store keep the change. No change is recorded as given; it is other income.</summary>
+    public bool KeepChange { get; set; }
     public List<CartItemDto> Items { get; set; } = new();
 
     // Customer / PWD Details

@@ -10,8 +10,8 @@ namespace Applications.Services;
 /// Builds the owner's dashboard. Every sales figure (net sales, other income, transactions,
 /// average sale value, units sold, stock losses, best sellers, per branch and channel) comes from
 /// the Sales Report's rules, so the dashboard and the report always agree. "Collections" is money
-/// received: successful payments (cash, GCash, downpayments, settled balances) minus approved
-/// refunds, with the same refund amounts and dates as the report's sales returns.
+/// received: successful payments (cash, GCash, downpayments, settled balances) and change customers
+/// let the store keep, minus approved refunds, with the same refund amounts and dates as the report's sales returns.
 /// Days and hours are Philippine time (UTC+8).
 /// </summary>
 public class DashboardService : IDashboardService
@@ -45,19 +45,22 @@ public class DashboardService : IDashboardService
         var from = dateFrom ?? await FirstSaleDateAsync(locationId, cancellationToken) ?? to;
         if (from > to) (from, to) = (to, from);
 
-        // The previous period has the same length and ends the day before this one starts (as in the Sales Report).
+        // Compared like for like, as in the Sales Report: month-to-date with the same days of last
+        // month, other ranges with the days just before them (see ComparisonPeriod).
         var lengthDays = to.DayNumber - from.DayNumber + 1;
-        var previousTo = from.AddDays(-1);
-        var previousFrom = previousTo.AddDays(-(lengthDays - 1));
+        var (previousFrom, previousTo) = ComparisonPeriod.Of(from, to);
 
         var currentStart = ToUtc(from);
         var currentEnd = ToUtc(to.AddDays(1));
         var previousStart = ToUtc(previousFrom);
         var previousEnd = ToUtc(previousTo.AddDays(1));
-        // A period still in progress is compared with the same elapsed time of the previous one
-        // (today until 3 PM vs. yesterday until 3 PM), so the comparison isn't lopsided.
+        // A period still in progress is compared up to the matching moment of the previous one
+        // (Dec 1 – today 3 PM vs. Nov 1 – Nov 4, 3 PM), so the comparison isn't lopsided.
         if (currentEnd > nowUtc && nowUtc > currentStart)
-            previousEnd = previousStart + (nowUtc - currentStart);
+        {
+            var matchingNow = ToUtc(ComparisonPeriod.Match(today, from, to)) + (nowUtc - ToUtc(today));
+            if (matchingNow < previousEnd) previousEnd = matchingNow;
+        }
 
         var money = await LoadMoneyEventsAsync(hasComparison ? previousStart : currentStart, currentEnd, locationId, cancellationToken);
         var currentMoney = money.Where(e => e.At >= currentStart && e.At < currentEnd).ToList();
@@ -94,6 +97,8 @@ public class DashboardService : IDashboardService
             Discounts = sales.Discounts,
             Returns = sales.Returns,
             OtherIncome = Kpi(sales.OtherIncome, previous.OtherIncome),
+            ForfeitedDeposits = sales.ForfeitedDeposits,
+            KeptChange = sales.KeptChange,
             Collections = Kpi(currentMoney.Sum(e => e.Amount), previousMoney.Sum(e => e.Amount)),
             RefundsPending = new DashboardRefundsPendingDto
             {
@@ -109,8 +114,12 @@ public class DashboardService : IDashboardService
         };
 
         // ── Trend: by hour for a single day, by day up to two months, by month beyond that ──
-        // Each comparison point is the same slot shifted back by the period's length.
-        var shift = currentStart - previousStart;
+        // Each comparison point is the matching slot of the comparison period.
+        DateTime Back(DateTime utc)
+        {
+            var date = DateOnly.FromDateTime(utc + ManilaOffset);
+            return ToUtc(ComparisonPeriod.Match(date, from, to)) + (utc - ToUtc(date));
+        }
         var buckets = new List<(DateTime Start, DateTime End, string Label)>();
         if (lengthDays == 1)
         {
@@ -143,7 +152,7 @@ public class DashboardService : IDashboardService
                 Collections = currentMoney.Where(e => e.At >= start && e.At < end).Sum(e => e.Amount),
                 // The chart shows the whole previous period, not only the part the totals compare against.
                 PreviousCollections = hasComparison
-                    ? money.Where(e => e.At >= start - shift && e.At < end - shift && e.At < currentStart).Sum(e => e.Amount)
+                    ? money.Where(e => e.At >= Back(start) && e.At < Back(end) && e.At < currentStart).Sum(e => e.Amount)
                     : 0,
                 IsFuture = start > nowUtc,
             });
@@ -246,6 +255,16 @@ public class DashboardService : IDashboardService
             .Where(r => r.At >= start && r.At < end)
             .ToListAsync(cancellationToken);
 
+        // Change customers let the store keep stayed in the drawer: money received at the sale.
+        var keptChange = await _db.Orders
+            .AsNoTracking()
+            .Where(o => o.KeptChange > 0
+                && o.CreatedAt >= start && o.CreatedAt < end
+                && !ExcludedOrderStatuses.Contains(o.OrderStatus)
+                && (!locationId.HasValue || o.LocationId == locationId))
+            .Select(o => new { o.CreatedAt, Amount = o.KeptChange!.Value, o.LocationId, o.OrderSource, o.OrderType })
+            .ToListAsync(cancellationToken);
+
         var wholeOrderRefunds = await _db.Orders
             .AsNoTracking()
             .Where(o => o.OrderStatus == "Refunded"
@@ -264,6 +283,7 @@ public class DashboardService : IDashboardService
             .ToListAsync(cancellationToken);
 
         return payments.Select(p => new MoneyEvent(p.PaidAt, p.AmountPaid, p.LocationId, AnalyticsService.ChannelLabel(p.OrderSource, p.OrderType)))
+            .Concat(keptChange.Select(k => new MoneyEvent(k.CreatedAt, k.Amount, k.LocationId, AnalyticsService.ChannelLabel(k.OrderSource, k.OrderType))))
             .Concat(itemRefunds.Select(r => new MoneyEvent(r.At, -r.RefundAmount, r.LocationId, AnalyticsService.ChannelLabel(r.OrderSource, r.OrderType))))
             .Concat(wholeOrderRefunds.Select(o => new MoneyEvent(o.At, -o.Amount, o.LocationId, AnalyticsService.ChannelLabel(o.OrderSource, o.OrderType))))
             .ToList();

@@ -16,6 +16,7 @@ public class OrderManagementResponseDto
     public decimal TotalAmount { get; set; }
     public decimal? AmountTendered { get; set; }
     public decimal? ChangeAmount { get; set; }
+    public decimal? KeptChange { get; set; }
     public int? CustomerId { get; set; }
     public int? LocationId { get; set; }
     public string? LocationName { get; set; }

@@ -22,9 +22,11 @@ public class OwnerDashboardDto
     public decimal GrossSales { get; set; }
     public decimal Discounts { get; set; }
     public decimal Returns { get; set; }
-    /// <summary>Forfeited downpayments on cancelled orders: other income, not sales.</summary>
+    /// <summary>Other income, not sales: forfeited downpayments on cancelled orders plus change customers let the store keep.</summary>
     public DashboardKpiDto OtherIncome { get; set; } = new();
-    /// <summary>Successful payments (including downpayments) minus approved refunds, on payment and approval dates.</summary>
+    public decimal ForfeitedDeposits { get; set; }
+    public decimal KeptChange { get; set; }
+    /// <summary>Successful payments (including downpayments) and kept change, minus approved refunds, on payment and approval dates.</summary>
     public DashboardKpiDto Collections { get; set; } = new();
     /// <summary>Refund requests still waiting for a manager at the end of the period. Never deducted from sales.</summary>
     public DashboardRefundsPendingDto RefundsPending { get; set; } = new();

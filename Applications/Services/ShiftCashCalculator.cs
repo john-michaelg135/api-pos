@@ -10,7 +10,8 @@ namespace Applications.Services;
 /// The money that went through one shift's cash drawer.
 /// <para>
 /// <see cref="CashTendered"/> is what customers handed over for cash sales and <see cref="ChangeGiven"/>
-/// is what the cashier handed back, so <c>CashTendered - ChangeGiven</c> is <see cref="CashSales"/>.
+/// is what the cashier handed back. <see cref="KeptChange"/> is change customers let the store keep:
+/// it stays in the drawer, so <c>CashTendered - ChangeGiven</c> is <c>CashSales + KeptChange</c>.
 /// The drawer should then hold <c>starting cash + CashTendered - ChangeGiven - CashRefunds</c>.
 /// </para>
 /// </summary>
@@ -19,9 +20,10 @@ public readonly record struct ShiftCashTotals(
     decimal CashRefunds,
     decimal NonCashSales,
     decimal CashTendered,
-    decimal ChangeGiven)
+    decimal ChangeGiven,
+    decimal KeptChange = 0)
 {
-    public static readonly ShiftCashTotals Zero = new(0, 0, 0, 0, 0);
+    public static readonly ShiftCashTotals Zero = new(0, 0, 0, 0, 0, 0);
 
     public decimal ExpectedCash(decimal startingCash) => startingCash + CashTendered - ChangeGiven - CashRefunds;
 }
@@ -32,8 +34,9 @@ public readonly record struct ShiftCashTotals(
 /// expected cash before the cashier counts the drawer.
 /// <list type="bullet">
 /// <item>Only cash goes into the drawer. GCash and other wallet payments are reported separately.</item>
-/// <item>Change is the amount tendered less the amount paid, for cash payments with a recorded tender.
-/// Sales recorded without a tender (older orders) count as paid exactly, with no change.</item>
+/// <item>Change is the amount tendered less the amount paid, for cash payments with a recorded tender,
+/// less any change the customer let the store keep. Sales recorded without a tender (older orders)
+/// count as paid exactly, with no change.</item>
 /// <item>Refunds only come out of the drawer when the order was paid in cash.</item>
 /// </list>
 /// </summary>
@@ -74,9 +77,13 @@ public static class ShiftCashCalculator
                         p."AmountPaid" AS "Amount",
                         CASE
                             WHEN COALESCE(LOWER(p."PaymentChannel"), '') = 'cash' AND o."AmountTendered" IS NOT NULL
-                                THEN GREATEST(o."AmountTendered" - p."AmountPaid", 0)
+                                THEN GREATEST(o."AmountTendered" - p."AmountPaid" - COALESCE(o."KeptChange", 0), 0)
                             ELSE 0
-                        END AS "Change"
+                        END AS "Change",
+                        CASE
+                            WHEN COALESCE(LOWER(p."PaymentChannel"), '') = 'cash' THEN COALESCE(o."KeptChange", 0)
+                            ELSE 0
+                        END AS "Kept"
                     FROM shift s
                     JOIN public."Orders" o ON o."LocationId" = s."LocationId"
                     JOIN public."Payments" p ON p."OrderId" = o."OrderId"
@@ -94,7 +101,11 @@ public static class ShiftCashCalculator
                         o."TotalAmount",
                         CASE
                             WHEN COALESCE(LOWER(o."PaymentMethod"), '') = 'cash' AND o."AmountTendered" IS NOT NULL
-                                THEN GREATEST(o."AmountTendered" - o."TotalAmount", 0)
+                                THEN GREATEST(o."AmountTendered" - o."TotalAmount" - COALESCE(o."KeptChange", 0), 0)
+                            ELSE 0
+                        END,
+                        CASE
+                            WHEN COALESCE(LOWER(o."PaymentMethod"), '') = 'cash' THEN COALESCE(o."KeptChange", 0)
                             ELSE 0
                         END
                     FROM shift s
@@ -143,7 +154,8 @@ public static class ShiftCashCalculator
                           )
                     ), 0) AS "CashRefunds",
                     COALESCE((SELECT SUM(r."Amount") FROM received r WHERE r."EntryId" = s."Id" AND NOT r."IsCash"), 0) AS "NonCashSales",
-                    COALESCE((SELECT SUM(r."Change") FROM received r WHERE r."EntryId" = s."Id" AND r."IsCash"), 0) AS "ChangeGiven"
+                    COALESCE((SELECT SUM(r."Change") FROM received r WHERE r."EntryId" = s."Id" AND r."IsCash"), 0) AS "ChangeGiven",
+                    COALESCE((SELECT SUM(r."Kept") FROM received r WHERE r."EntryId" = s."Id" AND r."IsCash"), 0) AS "KeptChange"
                 FROM shift s
                 """;
             command.Parameters.AddWithValue("entryIds", NpgsqlDbType.Array | NpgsqlDbType.Integer, entryIds.ToArray());
@@ -154,12 +166,14 @@ public static class ShiftCashCalculator
             {
                 var cashSales = reader.GetDecimal(1);
                 var change = reader.GetDecimal(4);
+                var kept = reader.GetDecimal(5);
                 totals[reader.GetInt32(0)] = new ShiftCashTotals(
                     CashSales: cashSales,
                     CashRefunds: reader.GetDecimal(2),
                     NonCashSales: reader.GetDecimal(3),
-                    CashTendered: cashSales + change,
-                    ChangeGiven: change);
+                    CashTendered: cashSales + change + kept,
+                    ChangeGiven: change,
+                    KeptChange: kept);
             }
 
             return totals;

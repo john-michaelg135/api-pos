@@ -42,8 +42,10 @@ public class StartingCashDto
     public decimal? NonCashSalesAmount { get; set; }
     /// <summary>Cash customers handed over for cash sales (amount tendered).</summary>
     public decimal? CashTenderedAmount { get; set; }
-    /// <summary>Change handed back from the drawer. Tendered less change equals the cash sales.</summary>
+    /// <summary>Change handed back from the drawer. Tendered less change equals the cash sales plus kept change.</summary>
     public decimal? ChangeGivenAmount { get; set; }
+    /// <summary>Change customers let the store keep: stays in the drawer, other income (not a sale).</summary>
+    public decimal? KeptChangeAmount { get; set; }
     /// <summary>Starting cash + cash tendered - change given - cash refunds.</summary>
     public decimal? ExpectedCash { get; set; }
     /// <summary>True while the shift is open: the figures are running totals so far.</summary>
@@ -156,9 +158,11 @@ public class StartingCashController : ControllerBase
         StartingCash s,
         string? cashierName = null,
         string? endShiftCashierName = null,
-        decimal? nonCashSales = null) => new()
+        decimal? nonCashSales = null,
+        decimal? keptChange = null) => new()
     {
         NonCashSalesAmount = nonCashSales,
+        KeptChangeAmount = keptChange,
         CashTenderedAmount = s.CashTenderedAmount,
         ChangeGivenAmount = s.ChangeGivenAmount,
         IsLive = !s.EndShiftAt.HasValue,
@@ -340,7 +344,7 @@ public class StartingCashController : ControllerBase
 
         await _audit.RecordAsync(StartingCashAudit.Closed(closedEntry, closedEntry.Location?.LocationName, actor: null));
 
-        return Ok(Map(closedEntry, nonCashSales: totals.NonCashSales));
+        return Ok(Map(closedEntry, nonCashSales: totals.NonCashSales, keptChange: totals.KeptChange));
     }
 
     // GET api-pos/starting-cash?locationId=&from=2026-10-01&to=2026-10-09   (manager only)
@@ -429,7 +433,8 @@ public class StartingCashController : ControllerBase
             return Map(entry,
                 string.IsNullOrWhiteSpace(displayName) ? null : displayName,
                 string.IsNullOrWhiteSpace(endShiftDisplayName) ? null : endShiftDisplayName,
-                reconciledTotals.TryGetValue(entry.Id, out var totals) ? totals.NonCashSales : null);
+                reconciledTotals.TryGetValue(entry.Id, out var totals) ? totals.NonCashSales : null,
+                reconciledTotals.TryGetValue(entry.Id, out var kept) ? kept.KeptChange : null);
         }).ToList());
     }
 }

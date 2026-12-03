@@ -1762,6 +1762,7 @@ public class OrderManagementService : IOrderManagementService
             TotalAmount           = order.TotalAmount,
             AmountTendered        = order.AmountTendered,
             ChangeAmount          = order.ChangeAmount,
+            KeptChange            = order.KeptChange,
             CustomerId            = order.CustomerId,
             LocationId            = order.LocationId,
             LocationName          = order.Location?.LocationName,

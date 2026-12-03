@@ -155,6 +155,9 @@ namespace api_pos.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
 
+                    b.Property<decimal?>("KeptChange")
+                        .HasColumnType("numeric(12,2)");
+
                     b.Property<int?>("LocationId")
                         .HasColumnType("integer");
 
