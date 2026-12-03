@@ -311,7 +311,9 @@ public sealed class PortalSessionMiddleware
             path.StartsWithSegments("/api-pos/starting-cash", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments("/api-pos/user-pin", StringComparison.OrdinalIgnoreCase))
             return OrderManagementModule;
-        if (path.StartsWithSegments("/api-pos/product-catalog", StringComparison.OrdinalIgnoreCase))
+        // Pricing Configuration (the Senior/PWD discount rule) lives on the Product Management page.
+        if (path.StartsWithSegments("/api-pos/product-catalog", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWithSegments("/api-pos/pricing", StringComparison.OrdinalIgnoreCase))
             return ProductManagementModule;
         if (path.StartsWithSegments("/api-pos/analytics", StringComparison.OrdinalIgnoreCase))
             return SalesReportsModule;
