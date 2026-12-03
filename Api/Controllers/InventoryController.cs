@@ -57,6 +57,35 @@ public class InventoryController : ControllerBase
 
     // ── POS-012: View stock per location ──
 
+    [HttpGet("stock/{locationId:int}/signers")]
+    public async Task<IActionResult> GetStockLossSigners(
+        int locationId,
+        [FromServices] ILocationService locations,
+        [FromServices] IPortalUserDirectory directory,
+        CancellationToken cancellationToken)
+    {
+        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+        if (PosRoleAuthorization.RequireLocationAccess(HttpContext, locationId) is { } locationDenied)
+            return locationDenied;
+
+        var assignments = await locations.GetAllUserLocationsAsync();
+        var assignedIds = assignments.Where(row => row.LocationId == locationId)
+            .Select(row => row.AuthUserId).ToHashSet(StringComparer.Ordinal);
+        if (assignedIds.Count == 0) return Ok(Array.Empty<string>());
+
+        try
+        {
+            var users = await directory.ListEligiblePosUsersAsync(cancellationToken);
+            return Ok(users.Where(user => assignedIds.Contains(user.Id))
+                .Select(user => $"{user.FirstName} {user.LastName}".Trim())
+                .Where(name => name.Length > 0).Distinct().OrderBy(name => name).ToArray());
+        }
+        catch (Applications.Services.PortalDirectoryNotConfiguredException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, "Staff directory unavailable.");
+        }
+    }
+
     // GET api-pos/inventory/stock?locationId=X
     [HttpGet("stock")]
     [ProducesResponseType(typeof(List<StockResponseDto>), StatusCodes.Status200OK)]
