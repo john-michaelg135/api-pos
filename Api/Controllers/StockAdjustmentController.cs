@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Applications.Interfaces;
+using Applications.StockLosses;
 using Api.Contracts.StockAdjustment;
 using Api.Middlewares;
 using Infrastructures.Persistence;
@@ -94,7 +95,13 @@ public class StockAdjustmentController : ControllerBase
         try
         {
             var loss = await _adjustmentService.RecordStockLossAsync(dto);
-            return CreatedAtAction(nameof(GetStockLosses), new { locationId = loss.LocationId }, loss);
+            return CreatedAtAction(nameof(GetStockLoss), new { id = loss.LossId }, loss);
+        }
+        catch (StockLossEvidenceException ex)
+        {
+            // Same shape as the automatic model validation, so the form can mark the field.
+            ModelState.AddModelError(ex.Field, ex.Message);
+            return BadRequest(new ValidationProblemDetails(ModelState) { Status = StatusCodes.Status400BadRequest });
         }
         catch (InvalidOperationException ex)
         {
@@ -120,6 +127,51 @@ public class StockAdjustmentController : ControllerBase
         if (user != null && !PosRoleAuthorization.IsAdministrator(user))
             losses = losses.Where(item => user.LocationIds.Contains(item.LocationId)).ToList();
         return Ok(losses);
+    }
+
+    // GET api-pos/inventory/adjustments/losses/{id}
+    [HttpGet("losses/{id:int}")]
+    [ProducesResponseType(typeof(StockLossDetailDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetStockLoss(int id)
+    {
+        if (await AuthorizeLossAsync(id) is { } denied) return denied;
+
+        var loss = await _adjustmentService.GetStockLossAsync(id);
+        return loss is null ? NotFound($"Stock loss with ID {id} not found.") : Ok(loss);
+    }
+
+    // GET api-pos/inventory/adjustments/losses/{id}/signature   → image/png
+    [HttpGet("losses/{id:int}/signature")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK, "image/png")]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetStockLossSignature(int id)
+    {
+        if (await AuthorizeLossAsync(id) is { } denied) return denied;
+
+        var signature = await _adjustmentService.GetStockLossSignatureAsync(id);
+        if (signature is null) return NotFound("No signature was recorded for this loss.");
+
+        // Signed evidence: never cache it in shared caches.
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(signature.ImageData, SignatureImage.ContentType);
+    }
+
+    /// <summary>Stock-loss access (manager) and the loss's branch, as for listing losses. Unknown ids are 404.</summary>
+    private async Task<IActionResult?> AuthorizeLossAsync(int id)
+    {
+        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+
+        var locationId = await _db.StockAdjustments
+            .Where(a => a.AdjustmentId == id && a.AdjustmentType == Applications.Services.InventoryService.StockLossType)
+            .Select(a => (int?)a.LocationId)
+            .FirstOrDefaultAsync();
+        if (locationId is null) return NotFound($"Stock loss with ID {id} not found.");
+
+        return PosRoleAuthorization.RequireLocationAccess(HttpContext, locationId);
     }
 
     // ── Supporting: List all adjustments for manager review ──

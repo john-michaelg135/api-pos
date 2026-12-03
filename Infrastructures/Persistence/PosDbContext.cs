@@ -270,6 +270,8 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.Status).IsRequired().HasMaxLength(30).HasDefaultValue("PendingApproval");
             entity.Property(e => e.LossReason).HasMaxLength(30);
             entity.Property(e => e.UnitPrice).HasColumnType("numeric(10,2)");
+            entity.Property(e => e.SignerName).HasMaxLength(100);
+            entity.Property(e => e.SignerRole).HasMaxLength(30);
             entity.Property(e => e.CreatedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
             // SubmittedBy, ApprovedBy reference users in auth_db — stored as plain int, no FK constraint
 
@@ -282,6 +284,21 @@ public partial class PosDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(e => e.LocationId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // ── StockLossSignature: the signer's drawing for one system loss ──
+        modelBuilder.Entity<StockLossSignature>(entity =>
+        {
+            entity.HasKey(e => e.AdjustmentId);
+            entity.Property(e => e.AdjustmentId).ValueGeneratedNever();
+            entity.Property(e => e.ContentType).IsRequired().HasMaxLength(30);
+            entity.Property(e => e.ImageData).IsRequired();
+            entity.Property(e => e.CreatedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+            entity.HasOne(e => e.Adjustment)
+                .WithOne(a => a.Signature)
+                .HasForeignKey<StockLossSignature>(e => e.AdjustmentId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         // ── CartItem (Sprint 3 — CRMS read endpoint) ──
@@ -589,6 +606,7 @@ public partial class PosDbContext : DbContext
     // Sprint 3
     public DbSet<RefundRequest> RefundRequests { get; set; }
     public DbSet<StockAdjustment> StockAdjustments { get; set; }
+    public DbSet<StockLossSignature> StockLossSignatures { get; set; }
     public DbSet<CartItem> CartItems { get; set; }
     public DbSet<OrderStatusHistory> OrderStatusHistories { get; set; }
     public DbSet<OrderDeliveryConfirmation> OrderDeliveryConfirmations { get; set; }

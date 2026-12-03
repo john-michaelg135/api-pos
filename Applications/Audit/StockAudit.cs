@@ -65,6 +65,7 @@ public static class StockAudit
             ["quantity"] = Math.Abs(loss.Quantity),
             ["loss_reason"] = loss.LossReason,
             ["unit_price"] = loss.UnitPrice,
+            ["signer_role"] = loss.SignerRole,
         },
     };
 

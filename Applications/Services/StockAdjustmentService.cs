@@ -1,5 +1,6 @@
 using Applications.Audit;
 using Applications.Interfaces;
+using Applications.StockLosses;
 using Api.Contracts.StockAdjustment;
 using Domains.Entities;
 using Infrastructures.Persistence;
@@ -188,6 +189,18 @@ public class StockAdjustmentService : IStockAdjustmentService
         if (notes is { Length: > 500 })
             throw new InvalidOperationException("Notes must not exceed 500 characters.");
 
+        // The signer's name and signature are checked before anything touches stock.
+        var signerName = dto.SignerName?.Trim();
+        if (string.IsNullOrEmpty(signerName))
+            throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField, $"Enter the name of the {SignerNoun(reason)}.");
+        if (signerName.Length > 100)
+            throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField, "The signer's name must not exceed 100 characters.");
+        if (signerName.IndexOfAny(['<', '>']) >= 0)
+            throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField, "HTML tags are not allowed.");
+        var (signature, signatureError) = SignatureImage.Parse(dto.Signature);
+        if (signature is null)
+            throw new StockLossEvidenceException(StockLossEvidenceException.SignatureField, signatureError!);
+
         var variation = await _db.ProductVariations
             .Include(v => v.Product)
             .FirstOrDefaultAsync(v => v.VariationId == dto.VariationId)
@@ -221,6 +234,9 @@ public class StockAdjustmentService : IStockAdjustmentService
             Reason = notes is null ? reason : $"{reason}: {notes}",
             LossReason = reason,
             UnitPrice = unitPrice,
+            SignerName = signerName,
+            SignerRole = StockLossSigners.RoleFor(reason),
+            Signature = new StockLossSignature { ContentType = SignatureImage.ContentType, ImageData = signature, CreatedAt = now },
             Status = "Approved",
             SubmittedBy = staffId ?? 0,
             ApprovedBy = staffId,
@@ -274,16 +290,52 @@ public class StockAdjustmentService : IStockAdjustmentService
             .ToList();
     }
 
+    public async Task<StockLossDetailDto?> GetStockLossAsync(int lossId)
+    {
+        var loss = await _db.StockAdjustments
+            .AsNoTracking()
+            .Include(a => a.Variation)
+                .ThenInclude(v => v!.Product)
+            .Include(a => a.Location)
+            .FirstOrDefaultAsync(a => a.AdjustmentId == lossId && a.AdjustmentType == InventoryService.StockLossType);
+        if (loss is null) return null;
+
+        var hasSignature = await _db.StockLossSignatures.AnyAsync(s => s.AdjustmentId == lossId);
+        var staffId = loss.ApprovedBy ?? loss.SubmittedBy;
+        var names = staffId > 0 ? await _staff.NamesAsync([staffId]) : new Dictionary<int, string>();
+
+        var detail = MapLoss<StockLossDetailDto>(loss, loss.Variation, loss.Location?.LocationName ?? string.Empty, names);
+        detail.HasSignature = hasSignature;
+        detail.SignatureUrl = hasSignature ? $"/api-pos/inventory/adjustments/losses/{lossId}/signature" : null;
+        return detail;
+    }
+
+    public async Task<StockLossSignature?> GetStockLossSignatureAsync(int lossId) =>
+        await _db.StockLossSignatures
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.AdjustmentId == lossId && s.Adjustment!.AdjustmentType == InventoryService.StockLossType);
+
+    private static string SignerNoun(string reason) =>
+        StockLossSigners.RoleFor(reason) == StockLossSigners.VerifiedBy ? "person who verified the loss" : "person responsible";
+
     private static StockLossResponseDto MapLoss(
         StockAdjustment a,
         ProductVariation? variation,
         string locationName,
-        IReadOnlyDictionary<int, string> names)
+        IReadOnlyDictionary<int, string> names) => MapLoss<StockLossResponseDto>(a, variation, locationName, names);
+
+    private static T MapLoss<T>(
+        StockAdjustment a,
+        ProductVariation? variation,
+        string locationName,
+        IReadOnlyDictionary<int, string> names) where T : StockLossResponseDto, new()
     {
         var quantity = Math.Abs(a.Quantity);
         var reason = a.LossReason ?? StockLossReasons.Other;
         var prefix = $"{reason}: ";
-        return new StockLossResponseDto
+        // Older rows have no stored role; the reason still says which one applies.
+        var role = a.SignerRole ?? StockLossSigners.RoleFor(reason);
+        return new T
         {
             LossId = a.AdjustmentId,
             VariationId = a.VariationId,
@@ -298,6 +350,9 @@ public class StockAdjustmentService : IStockAdjustmentService
             LossValue = a.UnitPrice * quantity,
             RecordedByName = names.GetValueOrDefault(a.ApprovedBy ?? a.SubmittedBy),
             RecordedAt = a.CreatedAt,
+            SignerRole = role,
+            SignerRoleLabel = StockLossSigners.LabelFor(role),
+            SignerName = string.IsNullOrWhiteSpace(a.SignerName) ? null : a.SignerName,
         };
     }
 

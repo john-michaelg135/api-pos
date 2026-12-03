@@ -1180,6 +1180,14 @@ namespace api_pos.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("SignerName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("SignerRole")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -1203,6 +1211,30 @@ namespace api_pos.Migrations
                     b.HasIndex("VariationId");
 
                     b.ToTable("StockAdjustments");
+                });
+
+            modelBuilder.Entity("Domains.Entities.StockLossSignature", b =>
+                {
+                    b.Property<int>("AdjustmentId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<byte[]>("ImageData")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("AdjustmentId");
+
+                    b.ToTable("StockLossSignatures");
                 });
 
             modelBuilder.Entity("Domains.Entities.StockMovement", b =>
@@ -1756,6 +1788,17 @@ namespace api_pos.Migrations
                     b.Navigation("Variation");
                 });
 
+            modelBuilder.Entity("Domains.Entities.StockLossSignature", b =>
+                {
+                    b.HasOne("Domains.Entities.StockAdjustment", "Adjustment")
+                        .WithOne("Signature")
+                        .HasForeignKey("Domains.Entities.StockLossSignature", "AdjustmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Adjustment");
+                });
+
             modelBuilder.Entity("Domains.Entities.StockMovement", b =>
                 {
                     b.HasOne("Domains.Entities.Location", "Location")
@@ -1862,6 +1905,11 @@ namespace api_pos.Migrations
             modelBuilder.Entity("Domains.Entities.StaffAlert", b =>
                 {
                     b.Navigation("Copies");
+                });
+
+            modelBuilder.Entity("Domains.Entities.StockAdjustment", b =>
+                {
+                    b.Navigation("Signature");
                 });
 
             modelBuilder.Entity("Domains.Entities.StockTransfer", b =>

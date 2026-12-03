@@ -37,6 +37,15 @@ public class StockAdjustment
     // System loss only: the selling price at the time, so the loss can be valued later
     public decimal? UnitPrice { get; set; }
 
+    // System loss only: who signed for the loss. The role follows the reason (see StockLossSigners):
+    // "PersonResponsible" for Damaged/Mishandled, "VerifiedBy" for Expired/Spoiled.
+    // Null on losses recorded before signatures were required.
+    public string? SignerName { get; set; }
+    public string? SignerRole { get; set; }
+
+    // System loss only: the signer's drawn signature, kept in its own table so lists stay light.
+    public StockLossSignature? Signature { get; set; }
+
     // Navigation
     public ProductVariation? Variation { get; set; }
     public Location? Location { get; set; }
