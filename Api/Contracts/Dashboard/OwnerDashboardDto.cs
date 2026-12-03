@@ -10,7 +10,7 @@ public class OwnerDashboardDto
 {
     public DateOnly DateFrom { get; set; }
     public DateOnly DateTo { get; set; }
-    /// <summary>The period of equal length just before; null for "all dates", which has nothing to compare to.</summary>
+    /// <summary>The matching earlier period (see ComparisonPeriod); null for "all dates", which has nothing to compare to.</summary>
     public DateOnly? PreviousDateFrom { get; set; }
     public DateOnly? PreviousDateTo { get; set; }
     public string Granularity { get; set; } = "day";      // trend points: hour | day | month
