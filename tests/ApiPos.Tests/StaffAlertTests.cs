@@ -155,7 +155,7 @@ public class StaffAlertTests
             db.OrderItems.Add(new OrderItem { OrderId = 4821, VariationId = 11, Quantity = 3, UnitPrice = 150m, Subtotal = 450m });
             db.OrderItems.Add(new OrderItem { OrderId = 4821, VariationId = 12, Quantity = 1, UnitPrice = 300m, Subtotal = 300m });
             foreach (var manager in new[] { Manager, OtherManager, FarManager })
-                db.PosUserPins.Add(new PosUserPin { AuthUserId = manager.PortalUserId!, PinCode = "2468" });
+                db.PosUserPins.Add(new PosUserPin { AuthUserId = manager.PortalUserId!, PinHash = ManagerPins.Hash("2468") });
             foreach (var person in new[] { Cashier, Manager, OtherManager, FarManager })
                 db.PosUserLocations.Add(new PosUserLocation { AuthUserId = person.PortalUserId!, LocationId = person.LocationIds[0], IsPrimary = true });
             db.SaveChanges();

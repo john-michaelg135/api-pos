@@ -34,7 +34,7 @@ public class PosAuditWorkflowTests
         };
         pos.Db.Orders.Add(order);
         pos.Db.OrderItems.Add(new OrderItem { OrderId = 4821, VariationId = 11, Quantity = quantity, UnitPrice = 150m, Subtotal = 150m * quantity });
-        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinCode = "2468" });
+        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinHash = ManagerPins.Hash("2468") });
         pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Cashier.PortalUserId!, LocationId = 8, IsPrimary = true });
         pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Manager.PortalUserId!, LocationId = 8, IsPrimary = true });
         pos.Db.SaveChanges();

@@ -3,13 +3,17 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Infrastructures.Persistence;
 using Domains.Entities;
-using System.Security.Cryptography;
 using Api.Middlewares;
 using Applications.Interfaces;
+using Applications.Services;
 
 namespace Api.Controllers;
 
-public sealed record RevealPinRequest(string? Password);
+/// <summary>
+/// Ticket #29: <c>Replace</c> = false issues a first PIN; true is the explicit, password-confirmed
+/// "Generate replacement PIN", which invalidates the previous one.
+/// </summary>
+public sealed record RevealPinRequest(string? Password, bool Replace = false);
 
 [ApiController]
 [Route("api-pos/user-pin")]
@@ -32,9 +36,28 @@ public class PosUserPinController : ControllerBase
     }
 
     /// <summary>
-    /// Reveals the signed-in manager's PIN only after their Portal account password is confirmed.
-    /// The session identifies the manager; the body carries nothing but the password, so another
-    /// manager's credentials can never unlock this PIN.
+    /// Whether the signed-in manager already has a PIN. Reveals nothing else, and changes nothing,
+    /// so opening the PIN screen leaves the current PIN usable.
+    /// </summary>
+    [HttpGet("status")]
+    public async Task<IActionResult> PinStatus(CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+
+        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+        var authUserId = ManagerPins.AuthUserIdOf(HttpContext.GetCurrentUser());
+        if (string.IsNullOrWhiteSpace(authUserId)) return Unauthorized(new { message = "A valid POS session is required." });
+
+        var hasPin = await _db.PosUserPins.AnyAsync(p => p.AuthUserId == authUserId, cancellationToken);
+        return Ok(new { hasPin });
+    }
+
+    /// <summary>
+    /// Issues the signed-in manager's PIN, or a replacement when <see cref="RevealPinRequest.Replace"/>
+    /// is set, only after their Portal account password is confirmed. Only a hash is stored, so the
+    /// new PIN is returned this once and can never be read back. The session identifies the manager;
+    /// the body carries nothing but the password and the replace flag, so another manager's
+    /// credentials can never touch this PIN. Nothing changes unless the password is verified.
     /// </summary>
     [HttpPost]
     public async Task<IActionResult> RevealUserPin([FromBody] RevealPinRequest? request, CancellationToken cancellationToken)
@@ -46,11 +69,7 @@ public class PosUserPinController : ControllerBase
         var currentUser = HttpContext.GetCurrentUser();
         if (currentUser == null) return Unauthorized(new { message = "A valid POS session is required." });
 
-        var authUserId = currentUser.PortalUserId;
-        if (string.IsNullOrWhiteSpace(authUserId) && currentUser.Id != Guid.Empty)
-        {
-            authUserId = currentUser.Id.ToString();
-        }
+        var authUserId = ManagerPins.AuthUserIdOf(currentUser);
         if (string.IsNullOrWhiteSpace(authUserId)) return Unauthorized(new { message = "A valid POS session is required." });
 
         var password = request?.Password;
@@ -63,6 +82,15 @@ public class PosUserPinController : ControllerBase
             {
                 code = "too_many_attempts",
                 message = "Too many incorrect attempts. Wait a few minutes and try again.",
+            });
+
+        var replace = request?.Replace == true;
+        var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId, cancellationToken);
+        if (userPin != null && !replace)
+            return Conflict(new
+            {
+                code = "pin_exists",
+                message = "You already have a manager PIN. It can't be shown again; generate a replacement PIN if you no longer have it.",
             });
 
         if (string.IsNullOrWhiteSpace(currentUser.Email))
@@ -87,38 +115,37 @@ public class PosUserPinController : ControllerBase
 
         _cache.Remove(attemptsKey);
 
-        var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId, cancellationToken);
+        // Demo accounts always get the shared demo PIN, still stored only as a hash.
+        var isDemo = !string.IsNullOrEmpty(currentUser.Username)
+            && currentUser.Username.Contains("demo", StringComparison.OrdinalIgnoreCase);
+        var pinCode = isDemo ? ManagerPins.DemoPin : ManagerPins.Generate();
+        var now = DateTime.UtcNow;
+        var replaced = userPin != null;
 
         if (userPin == null)
         {
-            var pinCode = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
-
-            // Override for demo accounts
-            if (!string.IsNullOrEmpty(currentUser.Username) && currentUser.Username.Contains("demo", StringComparison.OrdinalIgnoreCase))
-            {
-                pinCode = "000000";
-            }
-
-            userPin = new PosUserPin
-            {
-                AuthUserId = authUserId,
-                PinCode = pinCode,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            };
-
-            await _db.PosUserPins.AddAsync(userPin, cancellationToken);
-            await _db.SaveChangesAsync(cancellationToken);
+            userPin = new PosUserPin { AuthUserId = authUserId, CreatedAt = now };
+            _db.PosUserPins.Add(userPin);
         }
-        else if (!string.IsNullOrEmpty(currentUser.Username) && currentUser.Username.Contains("demo", StringComparison.OrdinalIgnoreCase) && userPin.PinCode != "000000")
+        userPin.PinHash = ManagerPins.Hash(pinCode);
+        userPin.LegacyPinCode = null;
+        userPin.UpdatedAt = now;
+
+        try
         {
-            // If the DB already seeded a random PIN for a demo account prior to this patch, force it back to 000000
-            userPin.PinCode = "000000";
-            userPin.UpdatedAt = DateTime.UtcNow;
-            _db.PosUserPins.Update(userPin);
             await _db.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateException)
+        {
+            // Another tab or the backfill changed this PIN first; whatever it stored stays valid.
+            return Conflict(new
+            {
+                code = "pin_changed",
+                message = "Your PIN changed while this was open. Close this window and try again.",
+            });
+        }
 
-        return Ok(new { pinCode = userPin.PinCode });
+        // The only time this PIN is ever readable. The stored hash is never returned.
+        return Ok(new { pinCode, replaced });
     }
 }
