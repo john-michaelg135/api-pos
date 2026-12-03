@@ -27,7 +27,8 @@ public class AnalyticsService : IAnalyticsService
     // • Company policy: a refund request reduces sales only once approved. Requests still
     //   waiting for a decision are shown as a note (pending refunds) and never deducted;
     //   a rejected request never touches sales.
-    // • A downpayment kept on a cancelled order is other income, below net sales.
+    // • Other income, below net sales: a downpayment kept on a cancelled order, and change a
+    //   customer let the store keep.
     // • Stock losses are a separate disclosure at selling price, never deducted from sales.
     // ────────────────────────────────────────────────────
 
@@ -62,8 +63,10 @@ public class AnalyticsService : IAnalyticsService
         int? LocationId = null,
         // Returns only: when the refunded sale was made (to spot refunds of earlier periods' sales).
         DateTime? SaleAt = null,
-        // Other income: a cancelled order's forfeited (non-refundable) downpayment.
+        // Other income: a cancelled order's forfeited (non-refundable) downpayment, or change a
+        // customer let the store keep (see OtherIncomeSources).
         decimal OtherIncome = 0,
+        string? OtherIncomeSource = null,
         // System losses only: where the loss came from (see LossSources).
         string? LossSource = null)
     {
@@ -76,6 +79,13 @@ public class AnalyticsService : IAnalyticsService
     {
         public int OrderId { get; init; }
         public DateTime At { get; init; }
+    }
+
+    // What other income came from.
+    private static class OtherIncomeSources
+    {
+        public const string ForfeitedDeposit = "Forfeited deposit";
+        public const string KeptChange = "Kept change";
     }
 
     // Where a system loss came from, in the order the report lists them.
@@ -108,10 +118,21 @@ public class AnalyticsService : IAnalyticsService
         {
             report.Current.ReturnsOfEarlierSales = ReturnsOfEarlierSales(facts, filter.DateFrom.Value);
 
-            // The previous period has the same length and ends just before this one starts.
-            var length = (filter.DateTo ?? DateTime.UtcNow) - filter.DateFrom.Value;
-            report.PreviousTo = filter.DateFrom.Value.AddMilliseconds(-1);
-            report.PreviousFrom = report.PreviousTo.Value - length;
+            // Compared like for like (see ComparisonPeriod): month-to-date with the same days of
+            // last month, other ranges with the days just before them.
+            var now = DateTime.UtcNow;
+            var from = ManilaDate(filter.DateFrom.Value);
+            var to = ManilaDate(filter.DateTo ?? now);
+            var (previousFrom, previousTo) = ComparisonPeriod.Of(from, to);
+            report.PreviousFrom = ManilaMidnight(previousFrom);
+            report.PreviousTo = ManilaMidnight(previousTo.AddDays(1)).AddMilliseconds(-1);
+            // A period still in progress is compared up to the matching moment, as on the dashboard.
+            var today = ManilaDate(now);
+            if ((filter.DateTo ?? now) >= now && filter.DateFrom.Value <= now)
+            {
+                var matchingNow = ManilaMidnight(ComparisonPeriod.Match(today, from, to)) + (now - ManilaMidnight(today));
+                if (matchingNow < report.PreviousTo) report.PreviousTo = matchingNow;
+            }
             var previousFacts = await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo);
             report.Previous = Totals(previousFacts);
             report.Previous.ReturnsOfEarlierSales = ReturnsOfEarlierSales(previousFacts, report.PreviousFrom.Value);
@@ -407,11 +428,22 @@ public class AnalyticsService : IAnalyticsService
                 PaymentLabel(forfeit.PaymentMethod), 0, string.Empty, "Forfeited downpayment", "Cancelled order",
                 null, null, 0, 0, 0, 0, 0,
                 LocationId: forfeit.Location?.LocationId,
-                OtherIncome: forfeit.Kept));
+                OtherIncome: forfeit.Kept,
+                OtherIncomeSource: OtherIncomeSources.ForfeitedDeposit));
         }
 
         foreach (var order in sales)
         {
+            // Change the customer let the store keep: other income on the day of the sale.
+            if (order.KeptChange is > 0 and var kept)
+                facts.Add(new SalesFact(
+                    saleTimes[order.OrderId], BranchLabel(order.Location), ChannelLabel(order.OrderSource, order.OrderType),
+                    PaymentLabel(order.PaymentMethod), 0, string.Empty, "Kept change", "Change kept",
+                    null, null, 0, 0, 0, 0, 0,
+                    LocationId: order.LocationId,
+                    OtherIncome: kept,
+                    OtherIncomeSource: OtherIncomeSources.KeptChange));
+
             // Older Senior/PWD sales (before issue #17) stored the discounted price on every unit;
             // newer ones keep the shelf price and save the one-unit reduction, which is added back for gross.
             var legacyDiscounted = !string.IsNullOrWhiteSpace(order.SeniorPwdId) && order.SeniorPwdDiscountKind == null;
@@ -570,6 +602,8 @@ public class AnalyticsService : IAnalyticsService
         totals.Returns = facts.Sum(f => f.Returns);
         totals.NetSales = totals.GrossSales - totals.Discounts - totals.Returns;
         totals.OtherIncome = facts.Sum(f => f.OtherIncome);
+        totals.ForfeitedDeposits = facts.Where(f => f.OtherIncomeSource == OtherIncomeSources.ForfeitedDeposit).Sum(f => f.OtherIncome);
+        totals.KeptChange = facts.Where(f => f.OtherIncomeSource == OtherIncomeSources.KeptChange).Sum(f => f.OtherIncome);
         totals.NetSalesAndOtherIncome = totals.NetSales + totals.OtherIncome;
         totals.Transactions = facts.Where(f => f.OrderId.HasValue).Select(f => f.OrderId).Distinct().Count();
         totals.UnitsSold = facts.Sum(f => f.Units);
@@ -690,6 +724,9 @@ public class AnalyticsService : IAnalyticsService
     // ────────────────────────────────────────────────────
 
     private static DateTime ToManila(DateTime utc) => utc.AddHours(8);
+    private static DateOnly ManilaDate(DateTime utc) => DateOnly.FromDateTime(ToManila(utc));
+    private static DateTime ManilaMidnight(DateOnly date) =>
+        DateTime.SpecifyKind(date.ToDateTime(TimeOnly.MinValue).AddHours(-8), DateTimeKind.Utc);
 
     // Limits orders to the caller's branches (super users see all), then to the requested branch.
     private IQueryable<Domains.Entities.Order> ScopeToLocations(

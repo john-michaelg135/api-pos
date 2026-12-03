@@ -2,8 +2,9 @@ namespace Api.Contracts.Analytics;
 
 /// <summary>
 /// Company sales report for a period: gross sales − discounts − returns = net sales, then other
-/// income (forfeited deposits), the same figures for the previous period of equal length, and
-/// breakdowns by branch, channel, payment method, product and day.
+/// income (forfeited deposits and change customers let the store keep), the same figures for the
+/// comparison period (see ComparisonPeriod), and breakdowns by branch, channel, payment method,
+/// product and day.
 /// Sales are recognised when completed; returns on the day the refund was approved.
 /// Refund requests still waiting for a decision are disclosed (PendingRefunds), not deducted.
 /// Stock losses are disclosed at selling price and never deducted from sales.
@@ -48,8 +49,12 @@ public class SalesReportTotalsDto
     public decimal ReturnsOfEarlierSales { get; set; }
     /// <summary>Gross sales − discounts − returns.</summary>
     public decimal NetSales { get; set; }
-    /// <summary>Other income: forfeited (non-refundable) downpayments on cancelled orders, on the cancellation date. Not a sale.</summary>
+    /// <summary>Other income: forfeited deposits plus kept change. Not a sale.</summary>
     public decimal OtherIncome { get; set; }
+    /// <summary>Forfeited (non-refundable) downpayments on cancelled orders, on the cancellation date.</summary>
+    public decimal ForfeitedDeposits { get; set; }
+    /// <summary>Change customers let the store keep, on the day of the sale (misc. income).</summary>
+    public decimal KeptChange { get; set; }
     /// <summary>Net sales + other income.</summary>
     public decimal NetSalesAndOtherIncome { get; set; }
     public int Transactions { get; set; }

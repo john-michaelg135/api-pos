@@ -217,6 +217,14 @@ public class OrderEntryService : IOrderEntryService
         // The server works out the change from its own total, so the Money Audit's change
         // figure always matches what left the drawer. No tender recorded means exact cash.
         var (amountTendered, changeAmount) = isGcash ? ((decimal?)null, (decimal?)null) : CashTender(dto.AmountTendered, totalAmount);
+        // The customer let the store keep the change: none is handed back, and the amount stays in
+        // the drawer as other income (counted in the shift's expected cash).
+        decimal? keptChange = null;
+        if (dto.KeepChange && !isGcash && changeAmount > 0)
+        {
+            keptChange = changeAmount;
+            changeAmount = 0m;
+        }
 
         // Create the order
         var order = new Order
@@ -232,6 +240,7 @@ public class OrderEntryService : IOrderEntryService
             TotalAmount = totalAmount,
             AmountTendered = amountTendered,
             ChangeAmount = changeAmount,
+            KeptChange = keptChange,
             CreatedAt = now,
             UpdatedAt = now,
             ClientRequestId = clientRequestId,
@@ -1032,6 +1041,7 @@ public class OrderEntryService : IOrderEntryService
             TotalAmount = order.TotalAmount,
             AmountTendered = order.AmountTendered,
             ChangeAmount = order.ChangeAmount,
+            KeptChange = order.KeptChange,
             OrderStatus = order.OrderStatus,
             PaymentMethod = order.PaymentMethod,
             PaymentStatus = order.PaymentStatus,

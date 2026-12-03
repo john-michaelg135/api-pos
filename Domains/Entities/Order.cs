@@ -57,6 +57,8 @@ public class Order
     public decimal TotalAmount { get; set; }
     public decimal? AmountTendered { get; set; }
     public decimal? ChangeAmount { get; set; }
+    /// <summary>Change the customer let the store keep (cash only). Not given back, so ChangeAmount is 0; other income.</summary>
+    public decimal? KeptChange { get; set; }
 
     public int? SubmittedBy { get; set; }    // FK to users (in auth_db, stored as plain int)
     public int? ApprovedBy { get; set; }     // FK to users (in auth_db, stored as plain int)

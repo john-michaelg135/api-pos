@@ -13,6 +13,7 @@ public class OrderResponseDto
     public decimal TotalAmount { get; set; }
     public decimal? AmountTendered { get; set; }
     public decimal? ChangeAmount { get; set; }
+    public decimal? KeptChange { get; set; }
 
     public string OrderStatus { get; set; } = string.Empty;
     public string PaymentMethod { get; set; } = string.Empty;
