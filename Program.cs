@@ -214,6 +214,19 @@ builder.Services.AddScoped<Applications.StaffAlerts.StaffAlertFeed>();
 builder.Services.AddScoped<Applications.StaffAlerts.StaffAlertDispatcher>();
 builder.Services.AddHostedService<Applications.StaffAlerts.StaffAlertDispatcherBackgroundService>();
 
+// Signed Sales Report emailed to the owner (issue #30): SALES_REPORT_OWNER_EMAIL receives it, sent
+// through the Gmail API as GMAIL_SENDER_ADDRESS with a gmail.send refresh token (GMAIL_OAUTH_*).
+// Unset = Submit shows what's missing; print and Excel keep working. See SALES-REPORT-EMAIL.md.
+var salesReportSubmissionOptions = Applications.SalesReportSubmissions.SalesReportSubmissionOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+builder.Services.AddSingleton(salesReportSubmissionOptions);
+builder.Services.AddHttpClient(Applications.SalesReportSubmissions.GmailSender.HttpClientName, client =>
+{
+    // Per-call deadlines come from SalesReportSubmissionOptions; this is only an outer bound.
+    client.Timeout = salesReportSubmissionOptions.Timeout + TimeSpan.FromSeconds(5);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddSingleton<Applications.SalesReportSubmissions.IReportMailer, Applications.SalesReportSubmissions.GmailSender>();
+builder.Services.AddScoped<Applications.SalesReportSubmissions.SalesReportSubmissionService>();
+
 // ── Database ──
 // Supports a single DATABASE_URL (Neon / Render managed Postgres, SSL enforced)
 // or the split POSTGRES_* vars for local docker. See ConnectionStringFactory.

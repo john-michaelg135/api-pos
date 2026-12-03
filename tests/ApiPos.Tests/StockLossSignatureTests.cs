@@ -73,7 +73,21 @@ public static class TestSignatures
         png.Write(length);
         png.Write(System.Text.Encoding.ASCII.GetBytes(type));
         png.Write(data);
-        png.Write([0, 0, 0, 0]); // CRC is not checked by the reader
+        // SignatureImage doesn't check the CRC, but the PDF renderer's decoder does.
+        Span<byte> crc = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(crc, Crc32([.. System.Text.Encoding.ASCII.GetBytes(type), .. data]));
+        png.Write(crc);
+    }
+
+    private static uint Crc32(byte[] bytes)
+    {
+        var crc = 0xFFFFFFFFu;
+        foreach (var b in bytes)
+        {
+            crc ^= b;
+            for (var k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1;
+        }
+        return ~crc;
     }
 }
 

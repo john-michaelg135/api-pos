@@ -104,6 +104,22 @@ services:
       - key: POS_UPLOAD_SIGNING_SECRET
         sync: false
 
+      # ── Signed Sales Report email (issue #30; see SALES-REPORT-EMAIL.md) ──
+      # The owner who receives each signed report. Managers never type an address.
+      - key: SALES_REPORT_OWNER_EMAIL
+        sync: false
+      # Dedicated Gmail account that sends it, and its OAuth client + refresh token
+      # for the gmail.send scope only. Unset = Submit explains what's missing;
+      # print and Excel keep working.
+      - key: GMAIL_SENDER_ADDRESS
+        sync: false
+      - key: GMAIL_OAUTH_CLIENT_ID
+        sync: false
+      - key: GMAIL_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_OAUTH_REFRESH_TOKEN
+        sync: false
+
       # ── Payments (Xendit) ──
       # Deferred: payment configuration is intentionally omitted from this
       # deployment. Add XENDIT_SECRET_KEY / XENDIT_PUBLIC_KEY / XENDIT_CALLBACK_TOKEN

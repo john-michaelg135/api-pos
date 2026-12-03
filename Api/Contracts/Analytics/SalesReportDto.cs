@@ -17,6 +17,13 @@ public class SalesReportDto
     public DateTime? PreviousTo { get; set; }
     public DateTime GeneratedAt { get; set; }
 
+    /// <summary>
+    /// Identifies these figures for this period and branch scope (not when they were generated).
+    /// A signed submission must quote the fingerprint of the report the signer reviewed; if the
+    /// figures have changed since, the server refuses it and the updated report is shown instead.
+    /// </summary>
+    public string Fingerprint { get; set; } = string.Empty;
+
     public SalesReportTotalsDto Current { get; set; } = new();
     /// <summary>Null when the report has no start date, so there is no equal-length period to compare.</summary>
     public SalesReportTotalsDto? Previous { get; set; }
