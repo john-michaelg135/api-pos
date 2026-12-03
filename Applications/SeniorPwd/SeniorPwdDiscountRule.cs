@@ -174,6 +174,11 @@ public static class SeniorPwdIds
         _ => null,
     };
 
+    private static readonly Regex Number = new(@"^[A-Za-z0-9][A-Za-z0-9 -]*$", RegexOptions.CultureInvariant);
+
+    /// <summary>Letters, digits, hyphens and spaces, starting with a letter or digit: the storefront's ID rule.</summary>
+    public static bool IsValidNumber(string idNumber) => Number.IsMatch(idNumber.Trim());
+
     /// <summary>The allowance key: the ID number upper-cased with only letters and digits, so "12-3456" and "123456" match.</summary>
     public static string Key(string idNumber) =>
         new(idNumber.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());

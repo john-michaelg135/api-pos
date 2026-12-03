@@ -363,11 +363,12 @@ public class OrderEntryService : IOrderEntryService
         var idNumber = dto.SeniorPwdId?.Trim();
         if (string.IsNullOrEmpty(idNumber))
             throw new InvalidOperationException("Enter the Senior Citizen or PWD ID number.");
-        if (idNumber.Length > 30)
-            throw new InvalidOperationException("The ID number must not exceed 30 characters.");
+        // The storefront's rule for both ID types (ecommerce lib/senior-pwd/id-fields.ts).
+        if (idNumber.Length < 4 || idNumber.Length > 30)
+            throw new InvalidOperationException("The ID number must be 4 to 30 characters.");
+        if (!SeniorPwdIds.IsValidNumber(idNumber))
+            throw new InvalidOperationException("Enter the letters, digits and hyphens from the ID number.");
         var key = SeniorPwdIds.Key(idNumber);
-        if (key.Length < 4)
-            throw new InvalidOperationException("Enter the full ID number as printed on the card.");
         if (string.IsNullOrWhiteSpace(dto.SeniorPwdName))
             throw new InvalidOperationException("Enter the name on the Senior Citizen or PWD ID.");
         return new SeniorPwdCustomer(type, key);
