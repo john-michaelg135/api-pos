@@ -102,7 +102,7 @@ public class SeniorPwdDiscountTests
     [Theory]
     [InlineData("percent", "5", "125", "week", "5% off, up to ₱125 per week")]
     [InlineData("percent", "7.5", "1,500", "month", "7.5% off, up to ₱1,500 per month")]
-    [InlineData("pesos", "₱30", "125.50", "day", "₱30 off, up to ₱125.50 per day")]
+    [InlineData("pesos", "₱30", "1,500", "day", "₱30 off, up to ₱1,500 per day")]
     public void Valid_rules_parse_and_describe_like_CRMS(string kind, string amount, string limit, string per, string summary)
     {
         var parsed = SeniorPwdDiscountRule.Parse(Json(kind), Json(amount), Json(limit), Json(per));
@@ -116,7 +116,9 @@ public class SeniorPwdDiscountTests
     [InlineData("percent", "0", "125", "week", "The discount must be more than zero.")]
     [InlineData("pesos", "200", "125", "week", "A discount of ₱200 is over the limit of ₱125 per week.")]
     [InlineData("pesos", "20", "0", "week", "The limit must be more than ₱0.")]
-    [InlineData("pesos", "20", "1,000,000.01", "week", "The limit can be at most ₱1,000,000.")]
+    [InlineData("pesos", "20", "1,000,001", "week", "The limit can be at most ₱1,000,000.")]
+    [InlineData("pesos", "12.50", "125", "week", "Enter the discount in whole pesos such as 30.")]
+    [InlineData("percent", "5", "125.50", "week", "Enter the limit in whole pesos such as 1500.")]
     [InlineData("free", "5", "125", "week", "Choose whether the discount is a percentage or an amount in pesos.")]
     [InlineData("percent", "5", "125", "year", "Choose whether the limit is per day, week or month.")]
     public void Invalid_rules_are_refused_in_plain_words(string kind, string amount, string limit, string per, string reason)
@@ -177,6 +179,23 @@ public class SeniorPwdDiscountTests
         Assert.Empty(pos.H.Db.Orders);
     }
 
+    // ── Whole-peso discounts (cashier money audit) ──────────────────
+
+    [Theory]
+    [InlineData(199, 125, 10, null)]          // 5% = ₱9.95 → ₱10, customer pays ₱189
+    [InlineData(150, 125, 8, null)]           // 5% = ₱7.50 → ₱8 (.50 goes to the customer)
+    [InlineData(89, 125, 4, null)]            // 5% = ₱4.45 → ₱4
+    [InlineData(99.50, 125, 4.50, null)]      // 5% = ₱4.98; pays ₱95, a whole peso
+    [InlineData(199, 5.40, 5, "allowance")]   // only ₱5.40 left: rounds down, never over the limit
+    [InlineData(199, 0.50, 0, "allowance")]   // less than a peso left: nothing
+    [InlineData(199, 0, 0, "exhausted")]
+    public void The_discount_leaves_a_whole_peso_to_pay(double price, double remaining, double discount, string? reason)
+    {
+        var (got, _, why) = SeniorPwdDiscountRule.Default.Apply((decimal)price, (decimal)remaining);
+        Assert.Equal(((decimal)discount, reason), (got, why));
+        Assert.Equal(0m, ((decimal)price - got) % 1m);
+    }
+
     // ── Checkout ─────────────────────────────────────────────────────
 
     [Fact]
@@ -232,8 +251,8 @@ public class SeniorPwdDiscountTests
         using var pos = new Pos();
         var sale = await pos.Orders.CreateOrderAsync(Sale((12, 3), (13, 1), (11, 2)));
         Assert.Equal(13, sale.SeniorPwdDiscount!.VariationId);
-        Assert.Equal(17.50m, sale.SeniorPwdDiscount.DiscountAmount); // 5% of ₱350
-        Assert.Equal(60m + 350m + 400m - 17.50m, sale.TotalAmount);
+        Assert.Equal(18m, sale.SeniorPwdDiscount.DiscountAmount); // 5% of ₱350 is ₱17.50, rounded to ₱18
+        Assert.Equal(60m + 350m + 400m - 18m, sale.TotalAmount);
     }
 
     [Fact]
