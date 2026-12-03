@@ -148,4 +148,36 @@ public class KeepChangeAndComparisonTests
 
         Assert.Equal((new DateOnly(2025, 2, 1), new DateOnly(2025, 2, 10)), (board.PreviousDateFrom, board.PreviousDateTo));
     }
+
+    [Fact]
+    public async Task A_month_still_in_progress_names_the_matching_days_it_is_compared_with()
+    {
+        using var pos = new PosHarness();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+        var from = new DateOnly(today.Year, today.Month, 1);
+        var to = from.AddMonths(1).AddDays(-1);
+
+        var board = await new DashboardService(pos.Db, new AnalyticsService(pos.Db, pos.Accessor)).GetOwnerDashboardAsync(from, to, null);
+
+        Assert.True(board.IsInProgress);
+        Assert.Equal(from.AddMonths(-1), board.PreviousDateFrom);
+        Assert.Equal(ComparisonPeriod.Match(today, from, to), board.PreviousDateTo); // e.g. Nov 4 for Dec 1-31 on Dec 4
+        Assert.Equal(from.AddDays(-1), board.PreviousPeriodTo);                     // the chart still draws all of last month
+        Assert.Equal(ComparisonPeriod.Match(from, from, to).ToString("MMM d"), board.Trend[0].PreviousLabel);
+    }
+
+    [Fact]
+    public async Task Collections_break_down_into_payments_kept_change_and_refunds()
+    {
+        using var pos = new PosHarness();
+        var register = Register(pos);
+        await register.CreateOrderAsync(Sale(500m, keepChange: true));
+        var today = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(8));
+
+        var board = await new DashboardService(pos.Db, new AnalyticsService(pos.Db, pos.Accessor)).GetOwnerDashboardAsync(today, today, null);
+        var parts = board.CollectionsBreakdown;
+
+        Assert.Equal(parts.Payments + parts.KeptChange - parts.Refunds, board.Collections.Current);
+        Assert.Equal((450m, 50m, 0m), (parts.Payments, parts.KeptChange, parts.Refunds));
+    }
 }

@@ -12,7 +12,13 @@ public class OwnerDashboardDto
     public DateOnly DateTo { get; set; }
     /// <summary>The matching earlier period (see ComparisonPeriod); null for "all dates", which has nothing to compare to.</summary>
     public DateOnly? PreviousDateFrom { get; set; }
+    /// <summary>The last date the figures are compared through: for a period still in progress, the
+    /// matching day of the earlier period (Dec 1–31 on Dec 4 compares with Nov 1–4), else its end.</summary>
     public DateOnly? PreviousDateTo { get; set; }
+    /// <summary>The whole earlier period, which the trend chart draws (Nov 30 for Dec 1–31).</summary>
+    public DateOnly? PreviousPeriodTo { get; set; }
+    /// <summary>The period runs past now: its figures are so far, compared with the same moment earlier.</summary>
+    public bool IsInProgress { get; set; }
     public string Granularity { get; set; } = "day";      // trend points: hour | day | month
     public int? LocationId { get; set; }
     public DateTime GeneratedAt { get; set; }
@@ -28,6 +34,8 @@ public class OwnerDashboardDto
     public decimal KeptChange { get; set; }
     /// <summary>Successful payments (including downpayments) and kept change, minus approved refunds, on payment and approval dates.</summary>
     public DashboardKpiDto Collections { get; set; } = new();
+    /// <summary>The parts of this period's collections: payments + kept change − refunds = collections.</summary>
+    public DashboardCollectionsBreakdownDto CollectionsBreakdown { get; set; } = new();
     /// <summary>Refund requests still waiting for a manager at the end of the period. Never deducted from sales.</summary>
     public DashboardRefundsPendingDto RefundsPending { get; set; } = new();
     public DashboardKpiDto Transactions { get; set; } = new();
@@ -52,6 +60,14 @@ public class DashboardKpiDto
     public decimal Previous { get; set; }
 }
 
+public class DashboardCollectionsBreakdownDto
+{
+    public decimal Payments { get; set; }
+    public decimal KeptChange { get; set; }
+    /// <summary>Approved refunds, as a positive amount taken off.</summary>
+    public decimal Refunds { get; set; }
+}
+
 public class DashboardRefundsPendingDto
 {
     public decimal Amount { get; set; }
@@ -62,6 +78,8 @@ public class DashboardRefundsPendingDto
 public class DashboardTrendPointDto
 {
     public string Label { get; set; } = string.Empty;    // "9 AM", "Oct 26" or "Oct", by granularity
+    /// <summary>The matching slot of the comparison period ("Nov 26"); null with nothing to compare.</summary>
+    public string? PreviousLabel { get; set; }
     public decimal Collections { get; set; }
     public decimal PreviousCollections { get; set; }
     public bool IsFuture { get; set; }                   // later today / later this period — not yet happened
