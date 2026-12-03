@@ -133,7 +133,7 @@ public class AccrualRefundReportTests
     {
         using var pos = new PosHarness();
         var orders = Seed(pos);
-        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinCode = "2468" });
+        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinHash = ManagerPins.Hash("2468") });
         pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Cashier.PortalUserId!, LocationId = 8, IsPrimary = true });
         pos.Db.SaveChanges();
         // Recent enough for the refund window.

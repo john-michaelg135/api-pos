@@ -1324,6 +1324,21 @@ public class OrderManagementService : IOrderManagementService
         return $"{items}; ₱{amount:N2}";
     }
 
+    /// <summary>
+    /// Ticket #29: checks the PIN against the hash of the manager this request is signed in as.
+    /// Another manager's PIN never matches, and the PIN is never logged or audited.
+    /// </summary>
+    private async Task EnsureManagerPinAsync(CurrentUserContext? currentUser, string pinCode)
+    {
+        var authUserId = ManagerPins.AuthUserIdOf(currentUser);
+        if (string.IsNullOrEmpty(authUserId))
+            throw new InvalidOperationException("Unable to identify manager to validate PIN.");
+
+        var userPin = await _db.PosUserPins.AsNoTracking().FirstOrDefaultAsync(p => p.AuthUserId == authUserId);
+        if (!ManagerPins.Verify(userPin, pinCode))
+            throw new InvalidOperationException("Invalid Manager PIN.");
+    }
+
     public async Task<OrderManagementResponseDto?> ApproveRefundAsync(int orderId, int approvedBy, string? pinCode)
     {
         var order = await _db.Orders
@@ -1348,17 +1363,7 @@ public class OrderManagementService : IOrderManagementService
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to approve a refund.");
 
-        var authUserId = currentUser?.PortalUserId ?? (currentUser?.Id != Guid.Empty ? currentUser?.Id.ToString() : null);
-        if (!string.IsNullOrEmpty(authUserId))
-        {
-            var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId);
-            if (userPin == null || userPin.PinCode != pinCode)
-                throw new InvalidOperationException("Invalid Manager PIN.");
-        }
-        else
-        {
-            throw new InvalidOperationException("Unable to identify manager to validate PIN.");
-        }
+        await EnsureManagerPinAsync(currentUser, pinCode);
 
         var now = DateTime.UtcNow;
         var already = await LoadRefundQuantitiesAsync(orderId);
@@ -1508,17 +1513,7 @@ public class OrderManagementService : IOrderManagementService
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to reject a refund.");
 
-        var authUserId = currentUser?.PortalUserId ?? (currentUser?.Id != Guid.Empty ? currentUser?.Id.ToString() : null);
-        if (!string.IsNullOrEmpty(authUserId))
-        {
-            var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId);
-            if (userPin == null || userPin.PinCode != pinCode)
-                throw new InvalidOperationException("Invalid Manager PIN.");
-        }
-        else
-        {
-            throw new InvalidOperationException("Unable to identify manager to validate PIN.");
-        }
+        await EnsureManagerPinAsync(currentUser, pinCode);
 
         // Revert to the status before the request (usually Completed; Shipped for a
         // rejected failed-delivery refund, so it can still be confirmed as delivered).
@@ -1628,17 +1623,7 @@ public class OrderManagementService : IOrderManagementService
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to approve a void.");
 
-        var authUserId = currentUser?.PortalUserId ?? (currentUser?.Id != Guid.Empty ? currentUser?.Id.ToString() : null);
-        if (!string.IsNullOrEmpty(authUserId))
-        {
-            var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId);
-            if (userPin == null || userPin.PinCode != pinCode)
-                throw new InvalidOperationException("Invalid Manager PIN.");
-        }
-        else
-        {
-            throw new InvalidOperationException("Unable to identify manager to validate PIN.");
-        }
+        await EnsureManagerPinAsync(currentUser, pinCode);
 
         // Four eyes: whoever asked for the void can't approve it.
         var voidApproverId = await _staff.CurrentStaffIdAsync();
@@ -1704,17 +1689,7 @@ public class OrderManagementService : IOrderManagementService
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to reject a void.");
 
-        var authUserId = currentUser?.PortalUserId ?? (currentUser?.Id != Guid.Empty ? currentUser?.Id.ToString() : null);
-        if (!string.IsNullOrEmpty(authUserId))
-        {
-            var userPin = await _db.PosUserPins.FirstOrDefaultAsync(p => p.AuthUserId == authUserId);
-            if (userPin == null || userPin.PinCode != pinCode)
-                throw new InvalidOperationException("Invalid Manager PIN.");
-        }
-        else
-        {
-            throw new InvalidOperationException("Unable to identify manager to validate PIN.");
-        }
+        await EnsureManagerPinAsync(currentUser, pinCode);
 
         var currentStatus = order.OrderStatus;
         

@@ -3,6 +3,7 @@ using Api.Controllers;
 using Api.Middlewares;
 using Applications.Interfaces;
 using Applications.Services;
+using Applications.Services;
 using Domains.Entities;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -11,7 +12,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace ApiPos.Tests;
 
-/// <summary>Ticket #15: a manager's PIN is revealed only after their account password is confirmed.</summary>
+/// <summary>Tickets #15 and #29: a manager's PIN is issued (once) or replaced only after their account password is confirmed.</summary>
 public sealed class ManagerPinRevealTests
 {
     private static CurrentUserContext Manager()
@@ -61,19 +62,39 @@ public sealed class ManagerPinRevealTests
         Assert.Empty(pos.Db.PosUserPins);
     }
 
+    private static string Json(IActionResult result) =>
+        System.Text.Json.JsonSerializer.Serialize(Assert.IsAssignableFrom<ObjectResult>(result).Value);
+
+    private static string? IssuedPin(IActionResult result) =>
+        System.Text.Json.JsonDocument.Parse(Json(result)).RootElement.GetProperty("pinCode").GetString();
+
+    private static void SeedPin(PosHarness pos, string authUserId, string pin)
+    {
+        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = authUserId, PinHash = ManagerPins.Hash(pin), CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+        pos.Db.SaveChanges();
+        pos.Db.ChangeTracker.Clear();
+    }
+
+    private static PosUserPin StoredPin(PosHarness pos, string authUserId)
+    {
+        pos.Db.ChangeTracker.Clear();
+        return pos.Db.PosUserPins.Single(p => p.AuthUserId == authUserId);
+    }
+
     [Fact]
-    public async Task An_incorrect_password_returns_no_pin()
+    public async Task An_incorrect_password_returns_no_pin_and_keeps_the_current_one()
     {
         using var pos = new PosHarness();
-        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = "portal-user-42", PinCode = "482913", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
-        pos.Db.SaveChanges();
+        SeedPin(pos, "portal-user-42", "482913");
+        var before = StoredPin(pos, "portal-user-42").PinHash;
         pos.SignIn(Manager());
 
-        var result = await Controller(pos, new FakeVerifier(PasswordCheckResult.Incorrect)).RevealUserPin(new RevealPinRequest("wrong"), default);
+        var result = await Controller(pos, new FakeVerifier(PasswordCheckResult.Incorrect)).RevealUserPin(new RevealPinRequest("wrong", Replace: true), default);
 
         var refused = Assert.IsType<UnprocessableEntityObjectResult>(result);
-        Assert.DoesNotContain("482913", System.Text.Json.JsonSerializer.Serialize(refused.Value));
         Assert.Contains("Incorrect password. Try again.", System.Text.Json.JsonSerializer.Serialize(refused.Value));
+        Assert.Equal(before, StoredPin(pos, "portal-user-42").PinHash);
+        Assert.True(ManagerPins.Verify(StoredPin(pos, "portal-user-42"), "482913"));
     }
 
     [Fact]
@@ -89,23 +110,103 @@ public sealed class ManagerPinRevealTests
     }
 
     [Fact]
-    public async Task A_correct_password_reveals_the_signed_in_managers_own_pin()
+    public async Task A_first_pin_is_shown_once_works_immediately_and_is_stored_only_as_a_hash()
     {
         using var pos = new PosHarness();
-        pos.Db.PosUserPins.AddRange(
-            new PosUserPin { AuthUserId = "portal-user-42", PinCode = "482913", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow },
-            new PosUserPin { AuthUserId = "portal-user-43", PinCode = "111222", CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
-        pos.Db.SaveChanges();
+        SeedPin(pos, "portal-user-43", "111222");
         pos.SignIn(Manager());
         var verifier = new FakeVerifier(PasswordCheckResult.Verified);
 
         var result = await Controller(pos, verifier).RevealUserPin(new RevealPinRequest("secret"), default);
 
-        var ok = Assert.IsType<OkObjectResult>(result);
-        Assert.Contains("482913", System.Text.Json.JsonSerializer.Serialize(ok.Value));
+        Assert.IsType<OkObjectResult>(result);
+        var pin = IssuedPin(result);
+        Assert.Matches("^[0-9]{6}$", pin);
+        var stored = StoredPin(pos, "portal-user-42");
+        Assert.Null(stored.LegacyPinCode);
+        Assert.NotEqual(pin, stored.PinHash);
+        Assert.True(ManagerPins.Verify(stored, pin));
+        // The response never carries the stored hash.
+        Assert.DoesNotContain(stored.PinHash!, Json(result));
+        Assert.DoesNotContain("pinHash", Json(result), StringComparison.OrdinalIgnoreCase);
         // The session decides whose password is checked, never the request body.
         Assert.Equal(("mira@example.test", "secret"), Assert.Single(verifier.Calls));
         Assert.Equal("no-store", pos.Accessor.HttpContext!.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task An_existing_pin_cannot_be_read_back()
+    {
+        using var pos = new PosHarness();
+        SeedPin(pos, "portal-user-42", "482913");
+        pos.SignIn(Manager());
+        var verifier = new FakeVerifier(PasswordCheckResult.Verified);
+
+        var result = await Controller(pos, verifier).RevealUserPin(new RevealPinRequest("secret"), default);
+
+        Assert.Equal(409, StatusOf(result));
+        Assert.Contains("pin_exists", Json(result));
+        Assert.DoesNotContain("482913", Json(result));
+        Assert.Empty(verifier.Calls);
+        Assert.True(ManagerPins.Verify(StoredPin(pos, "portal-user-42"), "482913"));
+    }
+
+    [Fact]
+    public async Task A_confirmed_replacement_shows_the_new_pin_once_and_invalidates_the_old()
+    {
+        using var pos = new PosHarness();
+        SeedPin(pos, "portal-user-42", "482913");
+        pos.SignIn(Manager());
+
+        var result = await Controller(pos, new FakeVerifier(PasswordCheckResult.Verified)).RevealUserPin(new RevealPinRequest("secret", Replace: true), default);
+
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Contains("\"replaced\":true", Json(result));
+        var pin = IssuedPin(result)!;
+        var stored = StoredPin(pos, "portal-user-42");
+        Assert.True(ManagerPins.Verify(stored, pin));
+        if (pin != "482913") Assert.False(ManagerPins.Verify(stored, "482913"));
+    }
+
+    [Fact]
+    public async Task Demo_accounts_get_the_demo_pin_as_a_hash_with_a_unique_salt()
+    {
+        using var pos = new PosHarness();
+        var hashes = new List<string>();
+        foreach (var (id, username) in new[] { ("portal-demo-1", "demo.manager"), ("portal-demo-2", "demo.lead") })
+        {
+            var demo = PosHarness.Staff(id, username, "Manager", 8);
+            demo.Email = $"{username}@example.test";
+            demo.Username = username;
+            pos.SignIn(demo);
+
+            var result = await Controller(pos, new FakeVerifier(PasswordCheckResult.Verified)).RevealUserPin(new RevealPinRequest("secret"), default);
+
+            Assert.Equal(ManagerPins.DemoPin, IssuedPin(result));
+            var stored = StoredPin(pos, id);
+            Assert.NotEqual(ManagerPins.DemoPin, stored.PinHash);
+            Assert.True(ManagerPins.Verify(stored, ManagerPins.DemoPin));
+            hashes.Add(stored.PinHash!);
+        }
+        // Same PIN, different stored hashes.
+        Assert.NotEqual(hashes[0], hashes[1]);
+    }
+
+    [Fact]
+    public async Task Status_says_only_whether_a_pin_exists()
+    {
+        using var pos = new PosHarness();
+        pos.SignIn(Manager());
+        var controller = Controller(pos, new FakeVerifier(PasswordCheckResult.Verified));
+
+        Assert.Contains("\"hasPin\":false", Json(await controller.PinStatus(default)));
+        SeedPin(pos, "portal-user-42", "482913");
+        var status = await Controller(pos, new FakeVerifier(PasswordCheckResult.Verified)).PinStatus(default);
+        Assert.Equal("{\"hasPin\":true}", Json(status));
+
+        var cashier = PosHarness.Staff("portal-cashier-7", "Ana Cruz", "Cashier", 8);
+        pos.SignIn(cashier);
+        Assert.Equal(403, StatusOf(await Controller(pos, new FakeVerifier(PasswordCheckResult.Verified)).PinStatus(default)));
     }
 
     [Fact]

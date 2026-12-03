@@ -178,7 +178,7 @@ public class ProofFileStorageTests
                 TotalAmount = 450m, CreatedAt = DateTime.UtcNow.AddDays(-1), UpdatedAt = DateTime.UtcNow,
             });
             Pos.Db.OrderItems.Add(new OrderItem { OrderId = 4821, VariationId = 11, Quantity = 3, UnitPrice = 150m, Subtotal = 450m });
-            Pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinCode = "2468" });
+            Pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinHash = ManagerPins.Hash("2468") });
             foreach (var who in new[] { Cashier, Manager })
                 Pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = who.PortalUserId!, LocationId = 8, IsPrimary = true });
             Pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = OtherBranchManager.PortalUserId!, LocationId = 9, IsPrimary = true });
