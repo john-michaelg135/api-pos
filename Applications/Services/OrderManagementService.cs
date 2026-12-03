@@ -782,51 +782,41 @@ public class OrderManagementService : IOrderManagementService
             return MapToResponse(order);
         }
 
-        // Refunds only go through the refund request/approve flow (manager PIN, refund records,
-        // refund window, no self-approval), never through a plain status change.
-        if (targetStatus.Equals("Refunded", StringComparison.OrdinalIgnoreCase) ||
-            targetStatus.Equals("Refund Requested", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"Use Request Refund for Order {order.OrderNumber}; refunds can't be set through a status change.");
+        // A status is never set by hand. Every other change has its own action that records why
+        // and keeps money and stock in step (Approve, Confirm Delivery, Complete Payment, Request
+        // Refund, Void). Only these two are done here:
+        //   • Shipped   — an institutional or online order handed to the courier (with its tracking link);
+        //   • Cancelled — an institutional order on a GCash downpayment that the client backs out of.
+        var isShip = string.Equals(targetStatus, "Shipped", StringComparison.OrdinalIgnoreCase);
+        var isCancel = string.Equals(targetStatus, "Cancelled", StringComparison.OrdinalIgnoreCase);
+        if (!isShip && !isCancel)
+            throw new InvalidOperationException(targetStatus.Equals("Refunded", StringComparison.OrdinalIgnoreCase) ||
+                                                targetStatus.Equals("Refund Requested", StringComparison.OrdinalIgnoreCase)
+                ? $"Use Request Refund for Order {order.OrderNumber}; refunds can't be set through a status change."
+                : $"Order statuses can't be changed by hand. Use the order's own action (approve, confirm delivery, refund or void) for Order {order.OrderNumber}.");
 
-        var allowedStatuses = new[] { "Pending", "Awaiting Stock", "Processing", "Paid", "Shipped", "Delivered", "Completed", "Cancelled" };
-        if (!allowedStatuses.Contains(targetStatus, System.StringComparer.OrdinalIgnoreCase))
+        var isWalkIn = order.OrderType != "Institutional" && order.OrderSource != "Ecommerce" && order.OrderType != "Online";
+        if (isShip)
         {
-            throw new InvalidOperationException($"Invalid target status '{targetStatus}'.");
-        }
-
-        if (order.OrderType == "Institutional")
-        {
-            // Institutional orders close through Confirm Delivery so the proof is recorded.
-            if (string.Equals(targetStatus, "Completed", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Ship Order {order.OrderNumber} and use Confirm Delivery to complete it.");
-
-            // Shipped goods are already with the courier, so the order can't move back.
-            var beforeShipping = new[] { "Pending", "Awaiting Stock", "Processing", "Paid" };
-            if (currentStatus == "Shipped" && beforeShipping.Contains(targetStatus, System.StringComparer.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Order {order.OrderNumber} has already shipped and can't go back to {targetStatus}.");
-
-            // A confirmed delivery is final; refunds go through the refund request flow.
-            if (currentStatus == "Completed")
-                throw new InvalidOperationException($"Order {order.OrderNumber} has been delivered. Request a refund instead of changing its status.");
+            if (isWalkIn)
+                throw new InvalidOperationException($"Order {order.OrderNumber} is a walk-in sale and isn't shipped.");
+            if (currentStatus is not ("Processing" or "Paid"))
+                throw new InvalidOperationException($"Order {order.OrderNumber} is {currentStatus}. Only Processing or Paid orders can be shipped.");
+            if (order.PaymentStatus == "Partial")
+                throw new InvalidOperationException($"Order {order.OrderNumber} still has an unpaid balance. Complete the remaining GCash payment first.");
         }
 
         // Cancelling is only for institutional orders on a 50% GCash downpayment: the client
         // backs out, the downpayment is kept (non-refundable) and the goods go back to stock.
         // Paid orders use Void, Failed Delivery or Refund so the money has an audit trail.
-        var isCancel = string.Equals(targetStatus, "Cancelled", StringComparison.OrdinalIgnoreCase);
         if (isCancel && !(order.OrderType == "Institutional" && order.PaymentStatus == "Partial"))
-        {
             throw new InvalidOperationException($"Only institutional orders with a GCash downpayment can be cancelled. Use Void or Refund for Order {order.OrderNumber}.");
-        }
-
-        var requiresFullPayment = new[] { "Paid", "Shipped", "Delivered", "Completed" };
-        if (order.PaymentStatus == "Partial" && requiresFullPayment.Contains(targetStatus, System.StringComparer.OrdinalIgnoreCase))
-        {
-            throw new InvalidOperationException($"Order {order.OrderNumber} still has an unpaid balance. Complete the remaining GCash payment first.");
-        }
+        if (isCancel && currentStatus is not ("Pending" or "Awaiting Stock" or "Processing"))
+            throw new InvalidOperationException($"Order {order.OrderNumber} is {currentStatus} and can no longer be cancelled.");
 
         var now = DateTime.UtcNow;
-        if (targetStatus.Equals("Shipped", StringComparison.OrdinalIgnoreCase))
+        string historyRemark;
+        if (isShip)
         {
             var reference = dto.ShipmentCourierReference?.Trim();
             if (reference?.Length > 500)
@@ -837,13 +827,9 @@ public class OrderManagementService : IOrderManagementService
                 !Uri.IsWellFormedUriString(reference, UriKind.Absolute))
                 throw new InvalidOperationException("Enter the full courier tracking link before confirming shipment.");
             order.ShipmentCourierReference = reference;
+            historyRemark = "Shipped with courier";
         }
-        order.OrderStatus = targetStatus;
-        order.ApprovedBy = await _staff.CurrentStaffIdAsync() ?? dto.UpdatedBy;
-        order.UpdatedAt = now;
-
-        var historyRemark = "Status updated via panel";
-        if (isCancel)
+        else
         {
             var kept = order.Payments.Where(p => p.PaymentStatus == "Success").Sum(p => p.AmountPaid);
             order.PaymentStatus = "Forfeited";
@@ -852,32 +838,17 @@ public class OrderManagementService : IOrderManagementService
             historyRemark = order.RejectionRemarks;
         }
 
-        var history = await RecordStatusHistoryAsync(order.OrderId, currentStatus, targetStatus, dto.UpdatedBy, historyRemark);
+        order.OrderStatus = isShip ? "Shipped" : "Cancelled";
+        order.ApprovedBy = await _staff.CurrentStaffIdAsync() ?? dto.UpdatedBy;
+        order.UpdatedAt = now;
+        var history = await RecordStatusHistoryAsync(order.OrderId, currentStatus, order.OrderStatus, dto.UpdatedBy, historyRemark);
 
-        if (string.Equals(targetStatus, "Processing", StringComparison.OrdinalIgnoreCase))
+        if (isCancel && order.LocationId.HasValue)
         {
-            order.ApprovedAt = now;
-            // Deduct stock for pre-orders upon transitioning to "Processing"
-            if (order.IsPreorder && order.LocationId.HasValue)
-            {
-                foreach (var item in order.OrderItems)
-                {
-                    try
-                    {
-                        await _inventoryService.DeductStockAsync(item.VariationId, order.LocationId.Value, item.Quantity, order.OrderId, "Sale", order.OrderNumber);
-                    }
-                    catch (InvalidOperationException ex)
-                    {
-                        System.Console.WriteLine($"UpdateOrderStatusAsync: Stock deduction skipped for VariationId {item.VariationId} at Location {order.LocationId.Value}: {ex.Message}");
-                    }
-                }
-            }
-        }
-        else if (string.Equals(targetStatus, "Cancelled", StringComparison.OrdinalIgnoreCase))
-        {
-            // Restore reserved stock if cancelled, ONLY if it was previously deducted
-            bool shouldRestoreStock = order.LocationId.HasValue && (!order.IsPreorder || (order.IsPreorder && currentStatus != "Awaiting Stock"));
-            if (shouldRestoreStock)
+            // Restore reserved stock, ONLY if it was previously deducted (a pre-order still
+            // awaiting stock never had any taken).
+            var stockWasTaken = !order.IsPreorder || currentStatus != "Awaiting Stock";
+            if (stockWasTaken)
             {
                 foreach (var item in order.OrderItems)
                 {
@@ -892,67 +863,12 @@ public class OrderManagementService : IOrderManagementService
                 }
             }
         }
-        // No longer reachable: "Refunded" is refused above (refunds use ApproveRefundAsync).
-        // Kept so the old behaviour is visible if this is ever revisited.
-        else if (string.Equals(targetStatus, "Refunded", StringComparison.OrdinalIgnoreCase))
-        {
-            if (order.LocationId.HasValue)
-            {
-                var isUnsellable = order.RejectionRemarks != null &&
-                    (order.RejectionRemarks.Contains("(Unsellable)", StringComparison.OrdinalIgnoreCase) ||
-                     order.RejectionRemarks.StartsWith("Damaged/Expired", StringComparison.OrdinalIgnoreCase));
-
-                foreach (var item in order.OrderItems)
-                {
-                    try
-                    {
-                        if (isUnsellable)
-                        {
-                            await _inventoryService.RecordStockLossAsync(
-                                item.VariationId,
-                                order.LocationId.Value,
-                                item.Quantity,
-                                order.OrderId,
-                                order.OrderNumber,
-                                order.RejectionRemarks);
-                        }
-                        else
-                        {
-                            await _inventoryService.RestoreStockAsync(item.VariationId, order.LocationId.Value, item.Quantity, order.OrderId, "Refund", order.OrderNumber);
-                        }
-                    }
-                    catch (InvalidOperationException ex)
-                    {
-                        System.Console.WriteLine($"UpdateOrderStatusAsync: Stock restoration skipped for VariationId {item.VariationId} at Location {order.LocationId.Value}: {ex.Message}");
-                    }
-                }
-            }
-        }
-        else if (string.Equals(targetStatus, "Completed", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(targetStatus, "Delivered", StringComparison.OrdinalIgnoreCase))
-        {
-            order.PaymentStatus = "Paid";
-            
-            var hasPayment = await _db.Payments.AnyAsync(p => p.OrderId == order.OrderId && p.PaymentStatus == "Success");
-            if (!hasPayment)
-            {
-                var payment = new Payment
-                {
-                    OrderId        = order.OrderId,
-                    AmountPaid     = order.TotalAmount,
-                    PaymentChannel = order.PaymentMethod ?? "COD",
-                    PaymentStatus  = "Success",
-                    PaidAt         = now
-                };
-                await _db.Payments.AddAsync(payment);
-            }
-        }
 
         _db.Orders.Update(order);
         await _db.SaveChangesAsync();
         await AuditOrderAsync(order, history,
             isCancel ? "order_cancelled" : "status_changed",
-            isCancel ? "cancelled" : $"changed the status to {targetStatus} for");
+            isCancel ? "cancelled" : "shipped");
 
         return MapToResponse(order);
     }
@@ -1171,6 +1087,7 @@ public class OrderManagementService : IOrderManagementService
                 VariationId = line.VariationId,
                 LocationId = order.LocationId ?? 0,
                 QuantityToReturn = line.Quantity,
+                RefundAmount = UnitPriceOf(order, line.VariationId) * line.Quantity,
                 Reason = trimmedReason,
                 RefundMethod = RefundMethods.For(order.PaymentMethod),
                 Status = "Pending",
@@ -1363,6 +1280,7 @@ public class OrderManagementService : IOrderManagementService
                     VariationId = group.Key,
                     LocationId = order.LocationId ?? 0,
                     QuantityToReturn = left,
+                    RefundAmount = UnitPriceOf(order, group.Key) * left,
                     Reason = order.RejectionRemarks ?? "Refund",
                     RefundMethod = RefundMethods.For(order.PaymentMethod),
                     Status = "Pending",
@@ -1380,6 +1298,7 @@ public class OrderManagementService : IOrderManagementService
             req.Status = "Approved";
             req.ApprovedBy = await _staff.CurrentStaffIdAsync() ?? approvedBy;
             req.ApprovedAt = now;
+            req.DecidedAt = now; // approved = paid out
             req.UpdatedAt = now;
         }
 
@@ -1510,12 +1429,14 @@ public class OrderManagementService : IOrderManagementService
         _db.Orders.Update(order);
 
         // Only the request being rejected; earlier approved refunds on this order stay approved.
+        var rejectedAt = DateTime.UtcNow;
         var refundRequests = await _db.RefundRequests.Where(r => r.OrderId == orderId && r.Status == "Pending").ToListAsync();
         foreach (var req in refundRequests)
         {
             req.Status = "Rejected";
             req.ApprovedBy = await _staff.CurrentStaffIdAsync() ?? rejectedBy;
-            req.UpdatedAt = DateTime.UtcNow;
+            req.DecidedAt = rejectedAt;
+            req.UpdatedAt = rejectedAt;
         }
         RaiseOrderAlert(StaffAlertKinds.RefundRejected, order, history, requester.PortalUserId, requester.Partial);
 

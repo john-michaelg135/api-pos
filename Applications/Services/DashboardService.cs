@@ -6,9 +6,11 @@ using Microsoft.EntityFrameworkCore;
 namespace Applications.Services;
 
 /// <summary>
-/// Builds the owner's dashboard. "Sales" is money collected: successful payments
-/// (cash, GCash, downpayments, settled balances) minus approved refunds, the same
-/// rule the end-of-shift count uses. Days and hours are Philippine time (UTC+8).
+/// Builds the owner's dashboard. "Sales" is money collected (cash basis): successful payments
+/// (cash, GCash, downpayments, settled balances) minus refunds paid out, the same rule the
+/// end-of-shift count uses. "Net sales" (accrual basis) and "refunds owed" come from the
+/// Sales Report's rules, so the dashboard and the report always agree.
+/// Days and hours are Philippine time (UTC+8).
 /// </summary>
 public class DashboardService : IDashboardService
 {
@@ -16,10 +18,12 @@ public class DashboardService : IDashboardService
     private static readonly string[] ExcludedOrderStatuses = { "Voided", "Cancelled" };
 
     private readonly PosDbContext _db;
+    private readonly IAnalyticsService _analytics;
 
-    public DashboardService(PosDbContext db)
+    public DashboardService(PosDbContext db, IAnalyticsService analytics)
     {
         _db = db;
+        _analytics = analytics;
     }
 
     // A single money movement: a payment received (+) or a refund paid out (−).
@@ -110,6 +114,12 @@ public class DashboardService : IDashboardService
         // The Commissary fulfils online orders and never opens a shift, so it is not a branch for "today".
         var branchNames = locations.Where(l => !l.IsCommissary).ToDictionary(l => l.LocationId, l => l.LocationName);
 
+        // Accrual figures, on the Sales Report's rules (both ends inclusive).
+        var accrual = await _analytics.GetNetSalesSummaryAsync(currentStart, currentEnd.AddTicks(-1), locationId);
+        var previousNetSales = hasComparison
+            ? (await _analytics.GetNetSalesSummaryAsync(previousStart, previousEnd.AddTicks(-1), locationId)).NetSales
+            : 0;
+
         var dto = new OwnerDashboardDto
         {
             DateFrom = from,
@@ -122,6 +132,13 @@ public class DashboardService : IDashboardService
             {
                 Current = currentMoney.Sum(e => e.Amount),
                 Previous = previousMoney.Sum(e => e.Amount),
+            },
+            NetSales = new DashboardKpiDto { Current = accrual.NetSales, Previous = previousNetSales },
+            RefundsOwed = new DashboardRefundsOwedDto
+            {
+                Amount = accrual.RefundsOwed,
+                Count = accrual.RefundsOwedCount,
+                AsOf = currentEnd > nowUtc ? nowUtc : currentEnd,
             },
             Orders = new DashboardKpiDto { Current = currentOrders.Count, Previous = previousCount },
             AverageSale = new DashboardKpiDto
@@ -184,9 +201,11 @@ public class DashboardService : IDashboardService
                 LocationId = l.LocationId,
                 Name = l.IsCommissary ? $"{l.LocationName} (online orders)" : l.LocationName,
                 Sales = currentMoney.Where(e => e.LocationId == l.LocationId).Sum(e => e.Amount),
+                NetSales = accrual.NetSalesByLocation.GetValueOrDefault(l.LocationId),
+                RefundsOwed = accrual.RefundsOwedByLocation.GetValueOrDefault(l.LocationId),
                 Orders = currentOrders.Count(o => o.LocationId == l.LocationId),
             })
-            .Where(b => b.Sales != 0 || b.Orders > 0 || !locations.First(l => l.LocationId == b.LocationId).IsCommissary)
+            .Where(b => b.Sales != 0 || b.NetSales != 0 || b.RefundsOwed != 0 || b.Orders > 0 || !locations.First(l => l.LocationId == b.LocationId).IsCommissary)
             .OrderByDescending(b => b.Sales)
             .ToList();
 

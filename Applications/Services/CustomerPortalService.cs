@@ -154,7 +154,12 @@ public class CustomerPortalService : ICustomerPortalService
             .ToDictionaryAsync(r => r.VariationId, r => r.Quantity);
         var remaining = order.OrderItems
             .GroupBy(i => i.VariationId)
-            .Select(g => new { VariationId = g.Key, Quantity = g.Sum(i => i.Quantity) - alreadyRefunded.GetValueOrDefault(g.Key) })
+            .Select(g => new
+            {
+                VariationId = g.Key,
+                Quantity = g.Sum(i => i.Quantity) - alreadyRefunded.GetValueOrDefault(g.Key),
+                UnitPrice = g.First().UnitPrice,
+            })
             .Where(r => r.Quantity > 0)
             .ToList();
         if (remaining.Count == 0)
@@ -173,6 +178,7 @@ public class CustomerPortalService : ICustomerPortalService
                 VariationId = item.VariationId,
                 LocationId = order.LocationId ?? 1, // Fallback if no location
                 QuantityToReturn = item.Quantity,
+                RefundAmount = item.UnitPrice * item.Quantity,
                 RefundMethod = Applications.Services.RefundMethods.For(order.PaymentMethod),
                 Reason = reason,
                 Status = "Pending",

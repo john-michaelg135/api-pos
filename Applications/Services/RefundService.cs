@@ -56,6 +56,12 @@ public class RefundService : IRefundService
 
         var now = DateTime.UtcNow;
 
+        // What was actually paid for that line (Senior/PWD lines already hold the discounted price).
+        var unitPrice = await _db.OrderItems
+            .Where(i => i.OrderId == dto.OrderId && i.VariationId == dto.VariationId)
+            .Select(i => (decimal?)i.UnitPrice)
+            .FirstOrDefaultAsync() ?? 0m;
+
         // US-POS-016: Status is hardcoded to "Pending" — manager must review before any action
         var refund = new RefundRequest
         {
@@ -63,6 +69,7 @@ public class RefundService : IRefundService
             VariationId     = dto.VariationId,
             LocationId      = dto.LocationId,
             QuantityToReturn = dto.QuantityToReturn,
+            RefundAmount    = unitPrice * dto.QuantityToReturn,
             Reason          = dto.Reason,
             RefundMethod    = RefundMethods.For(order.PaymentMethod),
             Status          = "Pending",
@@ -128,6 +135,7 @@ public class RefundService : IRefundService
         refund.Status     = "Approved";
         refund.ApprovedBy = dto.ApprovedBy;
         refund.ApprovedAt = now;
+        refund.DecidedAt  = now;
         refund.UpdatedAt  = now;
 
         _db.RefundRequests.Update(refund);
@@ -167,6 +175,7 @@ public class RefundService : IRefundService
         refund.Status     = "Rejected";
         refund.ApprovedBy = dto.ApprovedBy;
         refund.ApprovedAt = now;
+        refund.DecidedAt  = now;
         refund.UpdatedAt  = now;
 
         _db.RefundRequests.Update(refund);

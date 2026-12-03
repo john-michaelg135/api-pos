@@ -14,4 +14,7 @@ public interface IAnalyticsService
 
     // Company sales report: summary vs previous period plus breakdowns
     Task<SalesReportDto> GetSalesReportAsync(AnalyticsFilterDto filter);
+
+    // Net sales (accrual) and refunds still owed at `to`, overall and per branch (both ends inclusive).
+    Task<NetSalesSummaryDto> GetNetSalesSummaryAsync(DateTime from, DateTime to, int? locationId);
 }

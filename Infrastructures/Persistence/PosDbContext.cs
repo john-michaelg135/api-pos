@@ -249,6 +249,9 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.UpdatedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
             // RequestedBy, ApprovedBy reference users in auth_db — stored as plain int, no FK constraint
             entity.HasIndex(e => new { e.Status, e.ApprovedAt });
+            entity.Property(e => e.RefundAmount).HasPrecision(18, 2).HasDefaultValue(0m);
+            entity.HasIndex(e => e.CreatedAt);
+            entity.HasIndex(e => e.DecidedAt);
 
             entity.HasOne(e => e.Variation)
                 .WithMany()

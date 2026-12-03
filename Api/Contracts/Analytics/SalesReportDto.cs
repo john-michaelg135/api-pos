@@ -4,7 +4,9 @@ namespace Api.Contracts.Analytics;
 /// Company sales report for a period: a sales summary (gross → discounts → returns → net),
 /// the same figures for the previous period of equal length, and breakdowns by branch,
 /// channel, payment method, product and day.
-/// Sales are recognised on the day the order was placed; returns on the day the refund was approved.
+/// Accrual basis: sales are recognised on the day the order was placed; returns on the day the
+/// refund was requested (owed back as a refund payable until a manager decides); a request
+/// rejected later is added back on the day it was rejected. Reported periods never change.
 /// </summary>
 public class SalesReportDto
 {
@@ -23,6 +25,9 @@ public class SalesReportDto
     public List<SalesReportLineDto> ByPaymentMethod { get; set; } = new();
     public List<SalesReportProductDto> ByProduct { get; set; } = new();
 
+    /// <summary>Money owed back to customers: start of period + requests filed − paid out − rejected = end of period.</summary>
+    public SalesReportRefundsPayableDto RefundsPayable { get; set; } = new();
+
     /// <summary>System losses (stock written off as unsellable) by reason: Expired, Damaged, ...</summary>
     public List<SalesReportLossLineDto> ByLossReason { get; set; } = new();
 
@@ -37,11 +42,15 @@ public class SalesReportTotalsDto
     public decimal GrossSales { get; set; }
     /// <summary>Senior Citizen / PWD discounts (20% plus the 12% VAT exemption).</summary>
     public decimal Discounts { get; set; }
-    /// <summary>Approved refunds (sales returns) in the period.</summary>
+    /// <summary>Sales returns: refund requests filed in the period (approved, pending or later rejected).</summary>
     public decimal Returns { get; set; }
+    /// <summary>Refund requests rejected in the period, added back to sales.</summary>
+    public decimal ReturnsReversed { get; set; }
+    /// <summary>Gross sales − discounts − returns + rejected refunds added back.</summary>
     public decimal NetSales { get; set; }
     public int Transactions { get; set; }
     public int UnitsSold { get; set; }
+    /// <summary>Refund requests filed in the period (one per request, however many items it covers).</summary>
     public int RefundCount { get; set; }
     /// <summary>Amount charged per transaction (gross less discounts, over transactions).</summary>
     public decimal AverageTransaction { get; set; }
@@ -84,6 +93,7 @@ public class SalesReportProductDto
     public decimal GrossSales { get; set; }
     public decimal Discounts { get; set; }
     public decimal Returns { get; set; }
+    public decimal ReturnsReversed { get; set; }
     public decimal NetSales { get; set; }
     public int UnitsLost { get; set; }
     /// <summary>Sales value of this item's units written off as system losses.</summary>
@@ -92,4 +102,39 @@ public class SalesReportProductDto
     public decimal AverageUnitPrice { get; set; }
     /// <summary>Share of the report's gross sales (sales mix), in percent.</summary>
     public decimal Share { get; set; }
+}
+
+/// <summary>Refunds payable (money owed back to customers) rolled forward over the report period.</summary>
+public class SalesReportRefundsPayableDto
+{
+    /// <summary>The moment the closing balance is taken at (the end of the period).</summary>
+    public DateTime AsOf { get; set; }
+    public decimal Opening { get; set; }
+    public decimal NewRequests { get; set; }
+    public decimal PaidOut { get; set; }
+    public decimal Rejected { get; set; }
+    public decimal Closing { get; set; }
+    /// <summary>Requests still waiting for a manager at the end of the period, oldest first.</summary>
+    public List<SalesReportOpenRefundDto> OpenRequests { get; set; } = new();
+}
+
+public class SalesReportOpenRefundDto
+{
+    public int OrderId { get; set; }
+    public string OrderNumber { get; set; } = string.Empty;
+    public string Branch { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public DateTime RequestedAt { get; set; }
+    public int DaysOpen { get; set; }
+    public decimal Amount { get; set; }
+}
+
+/// <summary>Net sales and refunds still owed for the owner's dashboard, on the Sales Report's rules.</summary>
+public class NetSalesSummaryDto
+{
+    public decimal NetSales { get; set; }
+    public decimal RefundsOwed { get; set; }
+    public int RefundsOwedCount { get; set; }
+    public Dictionary<int, decimal> NetSalesByLocation { get; set; } = new();
+    public Dictionary<int, decimal> RefundsOwedByLocation { get; set; } = new();
 }

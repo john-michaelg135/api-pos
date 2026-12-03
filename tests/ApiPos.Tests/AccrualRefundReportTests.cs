@@ -1,0 +1,200 @@
+using Api.Contracts.Analytics;
+using Api.Contracts.OrderManagement;
+using Api.Middlewares;
+using Applications.Services;
+using Domains.Entities;
+
+namespace ApiPos.Tests;
+
+/// <summary>
+/// Accrual refunds in the Sales Report: a return lands in the period it was requested, the money
+/// owed back is a refund payable until a manager decides, and a later rejection is added back in
+/// the period it happened, so a reported period never changes. Also: statuses can't be set by hand.
+/// </summary>
+public class AccrualRefundReportTests
+{
+    private static readonly CurrentUserContext Cashier = PosHarness.Staff("portal-cashier-7", "Ana Cruz", "Cashier", 8);
+    private static readonly CurrentUserContext Manager = PosHarness.Staff("portal-user-42", "Mira Reyes", "Manager", 8);
+
+    // Manila month boundaries, in UTC.
+    private static readonly DateTime NovStart = new(2026, 10, 31, 16, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime DecStart = new(2026, 11, 30, 16, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime JanStart = new(2026, 12, 31, 16, 0, 0, DateTimeKind.Utc);
+
+    private static OrderManagementService Seed(PosHarness pos, string orderType = "Walk-in", string orderStatus = "Completed", string paymentStatus = "Paid")
+    {
+        pos.Db.Locations.Add(new Location { LocationId = 8, LocationName = "Antipolo Store Branch", CreatedAt = DateTime.UtcNow });
+        pos.Db.Products.Add(new Product { ProductId = 1, ProductName = "Ube Halaya Smooth", ProductCategory = "Spreads" });
+        pos.Db.ProductVariations.Add(new ProductVariation { VariationId = 11, ProductId = 1, VariationName = "UHS-301|Jar|301 ML" });
+        pos.Db.Orders.Add(new Order
+        {
+            OrderId = 47, OrderNumber = "ORD-20261130-0006", OrderType = orderType, OrderSource = "POS", LocationId = 8,
+            PaymentMethod = "Cash", PaymentStatus = paymentStatus, OrderStatus = orderStatus, TotalAmount = 310m,
+            CreatedAt = DecStart.AddHours(-4), UpdatedAt = DecStart.AddHours(-4), // Nov 30, 8 PM Manila
+        });
+        pos.Db.OrderItems.Add(new OrderItem { OrderId = 47, VariationId = 11, Quantity = 1, UnitPrice = 310m, Subtotal = 310m });
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Manager.PortalUserId!, LocationId = 8, IsPrimary = true });
+        pos.Db.SaveChanges();
+        return new OrderManagementService(pos.Db, new NoopInventory(), pos.Accessor, pos.Audit, new FakeStaffIdentity(pos.Accessor));
+    }
+
+    private static void AddRequest(PosHarness pos, string status, DateTime requestedAt, DateTime? decidedAt)
+    {
+        pos.Db.RefundRequests.Add(new RefundRequest
+        {
+            OrderId = 47, VariationId = 11, LocationId = 8, QuantityToReturn = 1, RefundAmount = 310m,
+            Reason = "Return (Sealed/Sellable Condition)", Status = status, RequestedBy = 7,
+            CreatedAt = requestedAt, UpdatedAt = decidedAt ?? requestedAt,
+            ApprovedAt = status == "Approved" ? decidedAt : null, DecidedAt = decidedAt,
+        });
+        pos.Db.SaveChanges();
+    }
+
+    private static Task<SalesReportDto> Report(PosHarness pos, DateTime from, DateTime toExclusive) =>
+        new AnalyticsService(pos.Db, pos.Accessor).GetSalesReportAsync(new AnalyticsFilterDto
+        {
+            DateFrom = from,
+            DateTo = toExclusive.AddMilliseconds(-1),
+        });
+
+    [Fact]
+    public async Task A_refund_requested_in_November_and_paid_in_December_is_a_November_return_and_a_payable_at_month_end()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        AddRequest(pos, "Approved", requestedAt: DecStart.AddHours(-4), decidedAt: DecStart.AddDays(2)); // Nov 30 → Dec 3
+
+        var nov = await Report(pos, NovStart, DecStart);
+        Assert.Equal(310m, nov.Current.GrossSales);
+        Assert.Equal(310m, nov.Current.Returns);
+        Assert.Equal(0m, nov.Current.NetSales);
+        Assert.Equal(1, nov.Current.RefundCount);
+        Assert.Equal((0m, 310m, 0m, 0m, 310m),
+            (nov.RefundsPayable.Opening, nov.RefundsPayable.NewRequests, nov.RefundsPayable.PaidOut, nov.RefundsPayable.Rejected, nov.RefundsPayable.Closing));
+        var open = Assert.Single(nov.RefundsPayable.OpenRequests);
+        Assert.Equal(("ORD-20261130-0006", 310m), (open.OrderNumber, open.Amount));
+
+        // December: no sale and no return — only the cash paid back clears the payable.
+        var dec = await Report(pos, DecStart, JanStart);
+        Assert.Equal((0m, 0m, 0m), (dec.Current.GrossSales, dec.Current.Returns, dec.Current.NetSales));
+        Assert.Equal((310m, 0m, 310m, 0m, 0m),
+            (dec.RefundsPayable.Opening, dec.RefundsPayable.NewRequests, dec.RefundsPayable.PaidOut, dec.RefundsPayable.Rejected, dec.RefundsPayable.Closing));
+        Assert.Empty(dec.RefundsPayable.OpenRequests);
+    }
+
+    [Fact]
+    public async Task A_request_rejected_in_a_later_month_is_added_back_there_and_November_stays_the_same()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        AddRequest(pos, "Rejected", requestedAt: DecStart.AddHours(-4), decidedAt: DecStart.AddDays(2));
+
+        var nov = await Report(pos, NovStart, DecStart);
+        Assert.Equal(0m, nov.Current.NetSales); // what was reported on Nov 30 still stands
+        Assert.Equal(310m, nov.RefundsPayable.Closing);
+
+        var dec = await Report(pos, DecStart, JanStart);
+        Assert.Equal((0m, 310m, 310m), (dec.Current.Returns, dec.Current.ReturnsReversed, dec.Current.NetSales));
+        Assert.Equal((310m, 0m, 310m, 0m),
+            (dec.RefundsPayable.Opening, dec.RefundsPayable.PaidOut, dec.RefundsPayable.Rejected, dec.RefundsPayable.Closing));
+        Assert.Equal(-1, Assert.Single(dec.ByProduct).UnitsReturned);
+    }
+
+    [Fact]
+    public async Task A_request_rejected_in_the_same_month_nets_to_nothing()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        AddRequest(pos, "Rejected", requestedAt: DecStart.AddHours(-6), decidedAt: DecStart.AddHours(-5));
+
+        var nov = await Report(pos, NovStart, DecStart);
+        Assert.Equal(310m, nov.Current.NetSales);
+        Assert.Equal((310m, 310m), (nov.Current.Returns, nov.Current.ReturnsReversed));
+        Assert.Equal(0m, nov.RefundsPayable.Closing);
+    }
+
+    [Fact]
+    public async Task The_owner_dashboard_summary_matches_the_report_per_branch()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        AddRequest(pos, "Pending", requestedAt: DecStart.AddHours(-4), decidedAt: null);
+
+        var summary = await new AnalyticsService(pos.Db, pos.Accessor).GetNetSalesSummaryAsync(NovStart, DecStart.AddTicks(-1), null);
+        var nov = await Report(pos, NovStart, DecStart);
+
+        Assert.Equal(nov.Current.NetSales, summary.NetSales);
+        Assert.Equal((310m, 1), (summary.RefundsOwed, summary.RefundsOwedCount));
+        Assert.Equal(310m, summary.RefundsOwedByLocation[8]);
+        Assert.Equal(0m, summary.NetSalesByLocation[8]);
+    }
+
+    [Fact]
+    public async Task Filing_and_deciding_a_refund_records_the_amount_and_the_decision_time()
+    {
+        using var pos = new PosHarness();
+        var orders = Seed(pos);
+        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Manager.PortalUserId!, PinCode = "2468" });
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Cashier.PortalUserId!, LocationId = 8, IsPrimary = true });
+        pos.Db.SaveChanges();
+        // Recent enough for the refund window.
+        var order = pos.Db.Orders.Single();
+        order.CreatedAt = DateTime.UtcNow;
+        pos.Db.SaveChanges();
+
+        pos.SignIn(Cashier);
+        await orders.RequestRefundAsync(47, "Return (Sealed/Sellable Condition)", null, [new RefundItemDto { VariationId = 11, Quantity = 1 }]);
+        var filed = pos.Db.RefundRequests.Single();
+        Assert.Equal(310m, filed.RefundAmount);
+        Assert.Null(filed.DecidedAt);
+
+        pos.SignIn(Manager);
+        await orders.ApproveRefundAsync(47, 0, "2468");
+        Assert.NotNull(pos.Db.RefundRequests.Single().DecidedAt);
+    }
+
+    [Theory]
+    [InlineData("Processing")]
+    [InlineData("Completed")]
+    [InlineData("Paid")]
+    [InlineData("Pending")]
+    [InlineData("Delivered")]
+    public async Task A_status_cannot_be_set_by_hand(string target)
+    {
+        using var pos = new PosHarness();
+        var orders = Seed(pos, orderStatus: target == "Completed" ? "Paid" : "Completed");
+        pos.SignIn(Manager);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            orders.UpdateOrderStatusAsync(47, new UpdateOrderStatusDto { Status = target }));
+
+        Assert.Contains("can't be changed by hand", error.Message);
+        Assert.Empty(pos.Db.OrderStatusHistories);
+    }
+
+    [Fact]
+    public async Task A_walk_in_sale_cannot_be_shipped()
+    {
+        using var pos = new PosHarness();
+        var orders = Seed(pos, orderStatus: "Paid");
+        pos.SignIn(Manager);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            orders.UpdateOrderStatusAsync(47, new UpdateOrderStatusDto { Status = "Shipped", ShipmentCourierReference = "https://track.test/abc" }));
+
+        Assert.Contains("walk-in", error.Message);
+    }
+
+    [Fact]
+    public async Task An_institutional_order_can_still_be_shipped()
+    {
+        using var pos = new PosHarness();
+        var orders = Seed(pos, orderType: "Institutional", orderStatus: "Paid");
+        pos.SignIn(Manager);
+
+        var shipped = await orders.UpdateOrderStatusAsync(47, new UpdateOrderStatusDto { Status = "Shipped", ShipmentCourierReference = "https://track.test/abc" });
+
+        Assert.Equal("Shipped", pos.Db.Orders.Single().OrderStatus);
+        Assert.NotNull(shipped);
+    }
+}

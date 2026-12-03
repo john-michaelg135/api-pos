@@ -154,10 +154,6 @@ namespace api_pos.Migrations
                     b.Property<int?>("LocationId")
                         .HasColumnType("integer");
 
-                    b.Property<string>("ShipmentCourierReference")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
                     b.Property<string>("OrderNumber")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -218,6 +214,10 @@ namespace api_pos.Migrations
                     b.Property<string>("SeniorPwdZipCode")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
+
+                    b.Property<string>("ShipmentCourierReference")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<int?>("SubmittedBy")
                         .HasColumnType("integer");
@@ -800,6 +800,9 @@ namespace api_pos.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasDefaultValueSql("CURRENT_TIMESTAMP");
 
+                    b.Property<DateTime?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<int>("LocationId")
                         .HasColumnType("integer");
 
@@ -812,6 +815,12 @@ namespace api_pos.Migrations
                     b.Property<string>("Reason")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<decimal>("RefundAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m);
 
                     b.Property<string>("RefundMethod")
                         .HasMaxLength(20)
@@ -836,6 +845,10 @@ namespace api_pos.Migrations
                         .HasColumnType("integer");
 
                     b.HasKey("RefundRequestId");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("DecidedAt");
 
                     b.HasIndex("VariationId");
 

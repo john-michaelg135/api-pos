@@ -1,8 +1,9 @@
 namespace Api.Contracts.Dashboard;
 
 /// <summary>
-/// Everything the owner's dashboard shows, in one response. Money figures are
-/// "money collected": successful payments minus approved refunds, in Philippine time.
+/// Everything the owner's dashboard shows, in one response, in Philippine time.
+/// Sales is "money collected" (cash basis: payments received minus refunds paid out).
+/// NetSales and RefundsOwed are accrual figures matching the Sales Report.
 /// </summary>
 public class OwnerDashboardDto
 {
@@ -16,6 +17,10 @@ public class OwnerDashboardDto
     public DateTime GeneratedAt { get; set; }
 
     public DashboardKpiDto Sales { get; set; } = new();
+    /// <summary>Net sales on the Sales Report's accrual rules (returns on the day they were requested).</summary>
+    public DashboardKpiDto NetSales { get; set; } = new();
+    /// <summary>Refund requests still waiting for a manager at the end of the period.</summary>
+    public DashboardRefundsOwedDto RefundsOwed { get; set; } = new();
     public DashboardKpiDto Orders { get; set; } = new();
     public DashboardKpiDto AverageSale { get; set; } = new();
     public DashboardKpiDto ItemsSold { get; set; } = new();
@@ -33,6 +38,13 @@ public class DashboardKpiDto
     public decimal Previous { get; set; }
 }
 
+public class DashboardRefundsOwedDto
+{
+    public decimal Amount { get; set; }
+    public int Count { get; set; }
+    public DateTime AsOf { get; set; }
+}
+
 public class DashboardTrendPointDto
 {
     public string Label { get; set; } = string.Empty;    // "9 AM", "Oct 26" or "Oct", by granularity
@@ -45,7 +57,12 @@ public class DashboardBranchSalesDto
 {
     public int LocationId { get; set; }
     public string Name { get; set; } = string.Empty;
+    /// <summary>Money collected (cash basis).</summary>
     public decimal Sales { get; set; }
+    /// <summary>Net sales (accrual basis), as in the Sales Report.</summary>
+    public decimal NetSales { get; set; }
+    /// <summary>Refunds requested but not yet paid out or rejected.</summary>
+    public decimal RefundsOwed { get; set; }
     public int Orders { get; set; }
 }
 
