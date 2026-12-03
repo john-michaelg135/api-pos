@@ -4,9 +4,9 @@ namespace Api.Contracts.Analytics;
 /// Company sales report for a period: a sales summary (gross → discounts → returns → net),
 /// the same figures for the previous period of equal length, and breakdowns by branch,
 /// channel, payment method, product and day.
-/// Accrual basis: sales are recognised on the day the order was placed; returns on the day the
-/// refund was requested (owed back as a refund payable until a manager decides); a request
-/// rejected later is added back on the day it was rejected. Reported periods never change.
+/// Sales are recognised on the day the order was placed; returns on the day the refund was approved.
+/// Refund requests still waiting for a decision are disclosed (PendingRefunds), not deducted.
+/// Reported periods never change.
 /// </summary>
 public class SalesReportDto
 {
@@ -25,8 +25,8 @@ public class SalesReportDto
     public List<SalesReportLineDto> ByPaymentMethod { get; set; } = new();
     public List<SalesReportProductDto> ByProduct { get; set; } = new();
 
-    /// <summary>Money owed back to customers: start of period + requests filed − paid out − rejected = end of period.</summary>
-    public SalesReportRefundsPayableDto RefundsPayable { get; set; } = new();
+    /// <summary>Refund requests waiting for a decision: pending at the start + filed − approved − rejected = pending at the end.</summary>
+    public SalesReportPendingRefundsDto PendingRefunds { get; set; } = new();
 
     /// <summary>System losses by source (recorded, refunded as unsellable, damaged on delivery), then reason.</summary>
     public List<SalesReportLossLineDto> ByLossReason { get; set; } = new();
@@ -42,17 +42,17 @@ public class SalesReportTotalsDto
     public decimal GrossSales { get; set; }
     /// <summary>Senior Citizen / PWD discounts (20% plus the 12% VAT exemption).</summary>
     public decimal Discounts { get; set; }
-    /// <summary>Sales returns: refund requests filed in the period (approved, pending or later rejected).</summary>
+    /// <summary>Sales returns: refunds approved in the period.</summary>
     public decimal Returns { get; set; }
-    /// <summary>Refund requests rejected in the period, added back to sales.</summary>
-    public decimal ReturnsReversed { get; set; }
+    /// <summary>Part of Returns that refunds sales made before the period started (summary totals only).</summary>
+    public decimal ReturnsOfEarlierSales { get; set; }
     /// <summary>Misc. sales: forfeited (non-refundable) downpayments on cancelled orders.</summary>
     public decimal MiscSales { get; set; }
-    /// <summary>Gross sales − returns + rejected refunds added back − discounts + misc. sales.</summary>
+    /// <summary>Gross sales − returns − discounts + misc. sales.</summary>
     public decimal NetSales { get; set; }
     public int Transactions { get; set; }
     public int UnitsSold { get; set; }
-    /// <summary>Refund requests filed in the period (one per request, however many items it covers).</summary>
+    /// <summary>Refunds approved in the period (one per request, however many items it covers).</summary>
     public int RefundCount { get; set; }
     /// <summary>Amount charged per transaction (gross less discounts, over transactions).</summary>
     public decimal AverageTransaction { get; set; }
@@ -98,7 +98,6 @@ public class SalesReportProductDto
     public decimal GrossSales { get; set; }
     public decimal Discounts { get; set; }
     public decimal Returns { get; set; }
-    public decimal ReturnsReversed { get; set; }
     public decimal NetSales { get; set; }
     public int UnitsLost { get; set; }
     /// <summary>Sales value of this item's units written off as system losses.</summary>
@@ -109,14 +108,17 @@ public class SalesReportProductDto
     public decimal Share { get; set; }
 }
 
-/// <summary>Refunds payable (money owed back to customers) rolled forward over the report period.</summary>
-public class SalesReportRefundsPayableDto
+/// <summary>
+/// Refund requests waiting for a manager's decision, rolled forward over the report period.
+/// Disclosed only: a pending request is not deducted from sales until it is approved.
+/// </summary>
+public class SalesReportPendingRefundsDto
 {
     /// <summary>The moment the closing balance is taken at (the end of the period).</summary>
     public DateTime AsOf { get; set; }
     public decimal Opening { get; set; }
     public decimal NewRequests { get; set; }
-    public decimal PaidOut { get; set; }
+    public decimal Approved { get; set; }
     public decimal Rejected { get; set; }
     public decimal Closing { get; set; }
     /// <summary>Requests still waiting for a manager at the end of the period, oldest first.</summary>
@@ -134,12 +136,12 @@ public class SalesReportOpenRefundDto
     public decimal Amount { get; set; }
 }
 
-/// <summary>Net sales and refunds still owed for the owner's dashboard, on the Sales Report's rules.</summary>
+/// <summary>Net sales and refund requests still pending for the owner's dashboard, on the Sales Report's rules.</summary>
 public class NetSalesSummaryDto
 {
     public decimal NetSales { get; set; }
-    public decimal RefundsOwed { get; set; }
-    public int RefundsOwedCount { get; set; }
+    public decimal RefundsPending { get; set; }
+    public int RefundsPendingCount { get; set; }
     public Dictionary<int, decimal> NetSalesByLocation { get; set; } = new();
-    public Dictionary<int, decimal> RefundsOwedByLocation { get; set; } = new();
+    public Dictionary<int, decimal> RefundsPendingByLocation { get; set; } = new();
 }

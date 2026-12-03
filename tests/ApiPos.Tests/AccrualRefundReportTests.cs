@@ -7,9 +7,9 @@ using Domains.Entities;
 namespace ApiPos.Tests;
 
 /// <summary>
-/// Accrual refunds in the Sales Report: a return lands in the period it was requested, the money
-/// owed back is a refund payable until a manager decides, and a later rejection is added back in
-/// the period it happened, so a reported period never changes. Also: statuses can't be set by hand.
+/// Refunds in the Sales Report: a return lands in the period it was approved; a request still
+/// waiting for a decision is disclosed as pending, never deducted; a rejection never touches sales.
+/// Also: misc. sales, the three sources of system losses, and statuses can't be set by hand.
 /// </summary>
 public class AccrualRefundReportTests
 {
@@ -58,59 +58,58 @@ public class AccrualRefundReportTests
         });
 
     [Fact]
-    public async Task A_refund_requested_in_November_and_paid_in_December_is_a_November_return_and_a_payable_at_month_end()
+    public async Task A_refund_requested_in_November_and_approved_in_December_is_pending_in_November_and_a_December_return()
     {
         using var pos = new PosHarness();
         Seed(pos);
         AddRequest(pos, "Approved", requestedAt: DecStart.AddHours(-4), decidedAt: DecStart.AddDays(2)); // Nov 30 → Dec 3
 
+        // November: the sale stands; the request is only disclosed as pending.
         var nov = await Report(pos, NovStart, DecStart);
-        Assert.Equal(310m, nov.Current.GrossSales);
-        Assert.Equal(310m, nov.Current.Returns);
-        Assert.Equal(0m, nov.Current.NetSales);
-        Assert.Equal(1, nov.Current.RefundCount);
+        Assert.Equal((310m, 0m, 310m), (nov.Current.GrossSales, nov.Current.Returns, nov.Current.NetSales));
+        Assert.Equal(0, nov.Current.RefundCount);
         Assert.Equal((0m, 310m, 0m, 0m, 310m),
-            (nov.RefundsPayable.Opening, nov.RefundsPayable.NewRequests, nov.RefundsPayable.PaidOut, nov.RefundsPayable.Rejected, nov.RefundsPayable.Closing));
-        var open = Assert.Single(nov.RefundsPayable.OpenRequests);
+            (nov.PendingRefunds.Opening, nov.PendingRefunds.NewRequests, nov.PendingRefunds.Approved, nov.PendingRefunds.Rejected, nov.PendingRefunds.Closing));
+        var open = Assert.Single(nov.PendingRefunds.OpenRequests);
         Assert.Equal(("ORD-20261130-0006", 310m), (open.OrderNumber, open.Amount));
 
-        // December: no sale and no return — only the cash paid back clears the payable.
+        // December: the return lands when approved, flagged as a refund of an earlier period's sale.
         var dec = await Report(pos, DecStart, JanStart);
-        Assert.Equal((0m, 0m, 0m), (dec.Current.GrossSales, dec.Current.Returns, dec.Current.NetSales));
+        Assert.Equal((0m, 310m, -310m), (dec.Current.GrossSales, dec.Current.Returns, dec.Current.NetSales));
+        Assert.Equal(310m, dec.Current.ReturnsOfEarlierSales);
+        Assert.Equal(1, dec.Current.RefundCount);
         Assert.Equal((310m, 0m, 310m, 0m, 0m),
-            (dec.RefundsPayable.Opening, dec.RefundsPayable.NewRequests, dec.RefundsPayable.PaidOut, dec.RefundsPayable.Rejected, dec.RefundsPayable.Closing));
-        Assert.Empty(dec.RefundsPayable.OpenRequests);
+            (dec.PendingRefunds.Opening, dec.PendingRefunds.NewRequests, dec.PendingRefunds.Approved, dec.PendingRefunds.Rejected, dec.PendingRefunds.Closing));
+        Assert.Empty(dec.PendingRefunds.OpenRequests);
     }
 
     [Fact]
-    public async Task A_request_rejected_in_a_later_month_is_added_back_there_and_November_stays_the_same()
+    public async Task A_request_rejected_in_a_later_month_never_touches_sales()
     {
         using var pos = new PosHarness();
         Seed(pos);
         AddRequest(pos, "Rejected", requestedAt: DecStart.AddHours(-4), decidedAt: DecStart.AddDays(2));
 
         var nov = await Report(pos, NovStart, DecStart);
-        Assert.Equal(0m, nov.Current.NetSales); // what was reported on Nov 30 still stands
-        Assert.Equal(310m, nov.RefundsPayable.Closing);
+        Assert.Equal((0m, 310m), (nov.Current.Returns, nov.Current.NetSales));
+        Assert.Equal(310m, nov.PendingRefunds.Closing);
 
         var dec = await Report(pos, DecStart, JanStart);
-        Assert.Equal((0m, 310m, 310m), (dec.Current.Returns, dec.Current.ReturnsReversed, dec.Current.NetSales));
+        Assert.Equal((0m, 0m), (dec.Current.Returns, dec.Current.NetSales));
         Assert.Equal((310m, 0m, 310m, 0m),
-            (dec.RefundsPayable.Opening, dec.RefundsPayable.PaidOut, dec.RefundsPayable.Rejected, dec.RefundsPayable.Closing));
-        Assert.Equal(-1, Assert.Single(dec.ByProduct).UnitsReturned);
+            (dec.PendingRefunds.Opening, dec.PendingRefunds.Approved, dec.PendingRefunds.Rejected, dec.PendingRefunds.Closing));
     }
 
     [Fact]
-    public async Task A_request_rejected_in_the_same_month_nets_to_nothing()
+    public async Task A_request_rejected_in_the_same_month_leaves_nothing_behind()
     {
         using var pos = new PosHarness();
         Seed(pos);
         AddRequest(pos, "Rejected", requestedAt: DecStart.AddHours(-6), decidedAt: DecStart.AddHours(-5));
 
         var nov = await Report(pos, NovStart, DecStart);
-        Assert.Equal(310m, nov.Current.NetSales);
-        Assert.Equal((310m, 310m), (nov.Current.Returns, nov.Current.ReturnsReversed));
-        Assert.Equal(0m, nov.RefundsPayable.Closing);
+        Assert.Equal((0m, 310m), (nov.Current.Returns, nov.Current.NetSales));
+        Assert.Equal(0m, nov.PendingRefunds.Closing);
     }
 
     [Fact]
@@ -124,9 +123,9 @@ public class AccrualRefundReportTests
         var nov = await Report(pos, NovStart, DecStart);
 
         Assert.Equal(nov.Current.NetSales, summary.NetSales);
-        Assert.Equal((310m, 1), (summary.RefundsOwed, summary.RefundsOwedCount));
-        Assert.Equal(310m, summary.RefundsOwedByLocation[8]);
-        Assert.Equal(0m, summary.NetSalesByLocation[8]);
+        Assert.Equal(310m, summary.NetSales); // a pending request is not deducted
+        Assert.Equal((310m, 1), (summary.RefundsPending, summary.RefundsPendingCount));
+        Assert.Equal(310m, summary.RefundsPendingByLocation[8]);
     }
 
     [Fact]

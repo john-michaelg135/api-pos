@@ -3,7 +3,7 @@ namespace Api.Contracts.Dashboard;
 /// <summary>
 /// Everything the owner's dashboard shows, in one response, in Philippine time.
 /// Sales is "money collected" (cash basis: payments received minus refunds paid out).
-/// NetSales and RefundsOwed are accrual figures matching the Sales Report.
+/// NetSales and RefundsPending match the Sales Report (returns when approved; pending requests disclosed).
 /// </summary>
 public class OwnerDashboardDto
 {
@@ -17,10 +17,10 @@ public class OwnerDashboardDto
     public DateTime GeneratedAt { get; set; }
 
     public DashboardKpiDto Sales { get; set; } = new();
-    /// <summary>Net sales on the Sales Report's accrual rules (returns on the day they were requested).</summary>
+    /// <summary>Net sales on the Sales Report's rules (returns on the day they were approved).</summary>
     public DashboardKpiDto NetSales { get; set; } = new();
     /// <summary>Refund requests still waiting for a manager at the end of the period.</summary>
-    public DashboardRefundsOwedDto RefundsOwed { get; set; } = new();
+    public DashboardRefundsPendingDto RefundsPending { get; set; } = new();
     public DashboardKpiDto Orders { get; set; } = new();
     public DashboardKpiDto AverageSale { get; set; } = new();
     public DashboardKpiDto ItemsSold { get; set; } = new();
@@ -38,7 +38,7 @@ public class DashboardKpiDto
     public decimal Previous { get; set; }
 }
 
-public class DashboardRefundsOwedDto
+public class DashboardRefundsPendingDto
 {
     public decimal Amount { get; set; }
     public int Count { get; set; }
@@ -59,10 +59,10 @@ public class DashboardBranchSalesDto
     public string Name { get; set; } = string.Empty;
     /// <summary>Money collected (cash basis).</summary>
     public decimal Sales { get; set; }
-    /// <summary>Net sales (accrual basis), as in the Sales Report.</summary>
+    /// <summary>Net sales, as in the Sales Report.</summary>
     public decimal NetSales { get; set; }
-    /// <summary>Refunds requested but not yet paid out or rejected.</summary>
-    public decimal RefundsOwed { get; set; }
+    /// <summary>Refunds requested but not yet approved or rejected (not deducted from net sales).</summary>
+    public decimal RefundsPending { get; set; }
     public int Orders { get; set; }
 }
 

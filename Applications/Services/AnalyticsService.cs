@@ -160,13 +160,14 @@ public class AnalyticsService : IAnalyticsService
     }
 
     // ────────────────────────────────────────────────────
-    // Company sales report (accrual basis)
+    // Company sales report
     // • A sale is recognised on the day the order was placed.
-    // • A return is recognised on the day the refund was REQUESTED, in the same books as the
-    //   sale it reverses, and the money owed back is a refund payable until a manager decides.
-    // • A request rejected later is added back ("reversal of rejected refunds") on the day it was
-    //   rejected, so a period that has been reported never changes afterwards.
-    // • Cash paid back is shown in the refunds-payable roll-forward, not as a second return.
+    // • A return is recognised on the day the refund was APPROVED: that is when the refund is
+    //   certain (a manager can still reject a request). A refund of a sale from an earlier
+    //   period lowers the period it was approved in, and is shown as such.
+    // • Requests still waiting for a decision are disclosed (pending refunds), never deducted
+    //   (PAS 37: an obligation whose outcome is uncertain is disclosed, not recognised).
+    // • A rejected request never touches sales. Reported periods therefore never change.
     // ────────────────────────────────────────────────────
 
     // A sale stays a sale once refunded; the refund is reported as a return.
@@ -198,8 +199,8 @@ public class AnalyticsService : IAnalyticsService
         string? LossKey = null,
         string? LossReason = null,
         int? LocationId = null,
-        // A rejected refund request added back to sales on the day it was rejected.
-        decimal ReturnsReversed = 0,
+        // Returns only: when the refunded sale was made (to spot refunds of earlier periods' sales).
+        DateTime? SaleAt = null,
         // Misc. sales: a cancelled order's forfeited (non-refundable) downpayment.
         decimal MiscSales = 0,
         // System losses only: where the loss came from (see LossSources).
@@ -218,8 +219,8 @@ public class AnalyticsService : IAnalyticsService
         public static readonly string[] Order = [Recorded, Refunded, Delivery];
     }
 
-    // One refund request line as the refunds-payable roll-forward needs it.
-    private sealed record PayableLine(
+    // One refund request line as the pending-refunds roll-forward needs it.
+    private sealed record PendingLine(
         int OrderId, string OrderNumber, int? LocationId, string Branch, string Reason,
         DateTime RequestedAt, DateTime? DecidedAt, string Status, decimal Amount);
 
@@ -244,8 +245,16 @@ public class AnalyticsService : IAnalyticsService
             report.Previous = Totals(await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo));
         }
 
-        var payables = await LoadPayableLinesAsync(filter.LocationId, filter.DateTo ?? report.GeneratedAt);
-        report.RefundsPayable = RollForward(payables, filter.DateFrom, filter.DateTo ?? report.GeneratedAt);
+        if (filter.DateFrom.HasValue)
+        {
+            report.Current.ReturnsOfEarlierSales = ReturnsOfEarlierSales(facts, filter.DateFrom.Value);
+            if (report.Previous != null && report.PreviousFrom.HasValue)
+                report.Previous.ReturnsOfEarlierSales = ReturnsOfEarlierSales(
+                    await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo), report.PreviousFrom.Value);
+        }
+
+        var requests = await LoadPendingLinesAsync(filter.LocationId, filter.DateTo ?? report.GeneratedAt);
+        report.PendingRefunds = RollForward(requests, filter.DateFrom, filter.DateTo ?? report.GeneratedAt);
 
         var net = report.Current.NetSales;
         report.ByBranch = Lines(facts, f => f.Branch, net);
@@ -281,7 +290,6 @@ public class AnalyticsService : IAnalyticsService
                 var gross = g.Sum(f => f.Gross);
                 var discounts = g.Sum(f => f.Discount);
                 var returns = g.Sum(f => f.Returns);
-                var reversed = g.Sum(f => f.ReturnsReversed);
                 var units = g.Sum(f => f.Units);
                 return new SalesReportProductDto
                 {
@@ -293,8 +301,7 @@ public class AnalyticsService : IAnalyticsService
                     GrossSales = gross,
                     Discounts = discounts,
                     Returns = returns,
-                    ReturnsReversed = reversed,
-                    NetSales = gross - discounts - returns + reversed,
+                    NetSales = gross - discounts - returns,
                     UnitsLost = g.Sum(f => f.UnitsLost),
                     SystemLosses = g.Sum(f => f.LossValue),
                     AverageUnitPrice = units > 0 ? Math.Round((gross - discounts) / units, 2) : 0,
@@ -360,18 +367,19 @@ public class AnalyticsService : IAnalyticsService
                     .ThenInclude(v => v!.Product)
             .ToListAsync();
 
-        // Refund requests: each one is a return on the day it was filed, whatever its outcome.
+        // Approved refund requests: a return on the day the refund was approved.
         var refundLines =
             from refund in _db.RefundRequests.AsNoTracking()
             join order in scoped on refund.OrderId equals order.OrderId
-            where refund.Status == "Pending" || refund.Status == "Approved" || refund.Status == "Rejected"
+            where refund.Status == "Approved"
             select new
             {
                 refund.RefundRequestId,
                 refund.OrderId,
                 refund.CreatedAt,
-                refund.DecidedAt,
-                refund.Status,
+                // Older approvals without a decision time use their approval time.
+                At = refund.DecidedAt ?? refund.ApprovedAt ?? refund.UpdatedAt,
+                SaleAt = order.CreatedAt,
                 refund.QuantityToReturn,
                 refund.RefundAmount,
                 order.OrderType,
@@ -384,16 +392,9 @@ public class AnalyticsService : IAnalyticsService
                 refund.Variation.Product.ProductName,
             };
 
-        var filedQuery = refundLines;
-        if (from.HasValue) filedQuery = filedQuery.Where(r => r.CreatedAt >= from.Value);
-        if (to.HasValue) filedQuery = filedQuery.Where(r => r.CreatedAt <= to.Value);
-        var itemRefunds = await filedQuery.ToListAsync();
-
-        // Requests turned down: added back on the day of the decision.
-        var rejectedQuery = refundLines.Where(r => r.Status == "Rejected" && r.DecidedAt.HasValue);
-        if (from.HasValue) rejectedQuery = rejectedQuery.Where(r => r.DecidedAt >= from.Value);
-        if (to.HasValue) rejectedQuery = rejectedQuery.Where(r => r.DecidedAt <= to.Value);
-        var rejectedRefunds = await rejectedQuery.ToListAsync();
+        if (from.HasValue) refundLines = refundLines.Where(r => r.At >= from.Value);
+        if (to.HasValue) refundLines = refundLines.Where(r => r.At <= to.Value);
+        var itemRefunds = await refundLines.ToListAsync();
 
         // Cancelled institutional orders whose GCash downpayment was kept (non-refundable).
         // No goods were sold (stock went back), so they count as revenue on the day of
@@ -602,38 +603,33 @@ public class AnalyticsService : IAnalyticsService
                     item.ProductVariation?.Product?.ProductName ?? "Unknown",
                     item.ProductVariation?.VariationName ?? "Unknown",
                     null, $"order-{order.OrderId}", 0, item.Quantity, 0, 0, item.Subtotal,
-                    LocationId: order.LocationId));
+                    LocationId: order.LocationId,
+                    SaleAt: order.CreatedAt));
             }
         }
 
         foreach (var refund in itemRefunds)
         {
             facts.Add(new SalesFact(
-                refund.CreatedAt, BranchLabel(refund.Location), ChannelLabel(refund.OrderSource, refund.OrderType),
+                refund.At, BranchLabel(refund.Location), ChannelLabel(refund.OrderSource, refund.OrderType),
                 PaymentLabel(refund.PaymentMethod), refund.VariationId,
                 refund.Sku ?? string.Empty, refund.ProductName ?? "Unknown", refund.VariationName ?? "Unknown",
-                // Lines filed together are one request.
+                // Lines filed together are one refund.
                 null, $"refund-{refund.OrderId}-{refund.CreatedAt.Ticks}", 0, refund.QuantityToReturn, 0, 0,
                 refund.RefundAmount,
-                LocationId: refund.Location?.LocationId));
-        }
-
-        foreach (var refund in rejectedRefunds)
-        {
-            facts.Add(new SalesFact(
-                refund.DecidedAt!.Value, BranchLabel(refund.Location), ChannelLabel(refund.OrderSource, refund.OrderType),
-                PaymentLabel(refund.PaymentMethod), refund.VariationId,
-                refund.Sku ?? string.Empty, refund.ProductName ?? "Unknown", refund.VariationName ?? "Unknown",
-                null, null, 0, -refund.QuantityToReturn, 0, 0, 0,
                 LocationId: refund.Location?.LocationId,
-                ReturnsReversed: refund.RefundAmount));
+                SaleAt: refund.SaleAt));
         }
 
         return facts;
     }
 
-    // Refund requests that were still owed at some point up to `asOf`, for the roll-forward.
-    private async Task<List<PayableLine>> LoadPayableLinesAsync(int? locationId, DateTime asOf)
+    // Refunds approved in the period for sales made before it started.
+    private static decimal ReturnsOfEarlierSales(IEnumerable<SalesFact> facts, DateTime periodFrom) =>
+        facts.Where(f => f.Returns != 0 && f.SaleAt < periodFrom).Sum(f => f.Returns);
+
+    // Refund requests filed up to `asOf`, with when (and how) they were decided, for the roll-forward.
+    private async Task<List<PendingLine>> LoadPendingLinesAsync(int? locationId, DateTime asOf)
     {
         var scoped = ScopeToLocations(_db.Orders.AsNoTracking(), locationId);
         var rows = await (
@@ -654,27 +650,27 @@ public class AnalyticsService : IAnalyticsService
                 refund.RefundAmount,
             }).ToListAsync();
 
-        return rows.Select(r => new PayableLine(
+        return rows.Select(r => new PendingLine(
                 r.OrderId, r.OrderNumber ?? $"#{r.OrderId}", r.Location?.LocationId, BranchLabel(r.Location), r.Reason,
                 r.CreatedAt, r.DecidedAt, r.Status, r.RefundAmount))
             .ToList();
     }
 
-    // Refunds payable for a period: owed at the start + filed − paid out − rejected = owed at the end.
-    private static SalesReportRefundsPayableDto RollForward(List<PayableLine> lines, DateTime? from, DateTime to)
+    // Refund requests waiting for a decision: pending at the start + filed − approved − rejected = pending at the end.
+    private static SalesReportPendingRefundsDto RollForward(List<PendingLine> lines, DateTime? from, DateTime to)
     {
-        bool OwedAt(PayableLine l, DateTime at, bool inclusive) =>
+        bool OwedAt(PendingLine l, DateTime at, bool inclusive) =>
             (inclusive ? l.RequestedAt <= at : l.RequestedAt < at) &&
             (l.DecidedAt == null || (inclusive ? l.DecidedAt > at : l.DecidedAt >= at));
-        bool DecidedIn(PayableLine l) => l.DecidedAt.HasValue && (!from.HasValue || l.DecidedAt >= from) && l.DecidedAt <= to;
+        bool DecidedIn(PendingLine l) => l.DecidedAt.HasValue && (!from.HasValue || l.DecidedAt >= from) && l.DecidedAt <= to;
 
         var open = lines.Where(l => OwedAt(l, to, inclusive: true)).ToList();
-        return new SalesReportRefundsPayableDto
+        return new SalesReportPendingRefundsDto
         {
             AsOf = to,
             Opening = from.HasValue ? lines.Where(l => OwedAt(l, from.Value, inclusive: false)).Sum(l => l.Amount) : 0,
             NewRequests = lines.Where(l => (!from.HasValue || l.RequestedAt >= from) && l.RequestedAt <= to).Sum(l => l.Amount),
-            PaidOut = lines.Where(l => l.Status == "Approved" && DecidedIn(l)).Sum(l => l.Amount),
+            Approved = lines.Where(l => l.Status == "Approved" && DecidedIn(l)).Sum(l => l.Amount),
             Rejected = lines.Where(l => l.Status == "Rejected" && DecidedIn(l)).Sum(l => l.Amount),
             Closing = open.Sum(l => l.Amount),
             OpenRequests = open
@@ -694,27 +690,27 @@ public class AnalyticsService : IAnalyticsService
         };
     }
 
-    // Net sales (accrual) and refunds still owed, per branch, for the owner's dashboard.
+    // Net sales and refund requests still pending, per branch, for the owner's dashboard.
     // Same rules as the Sales Report, so the two always agree.
     public async Task<NetSalesSummaryDto> GetNetSalesSummaryAsync(DateTime from, DateTime to, int? locationId)
     {
         var facts = (await LoadSalesFactsAsync(locationId, from, to)).Where(f => !f.IsLoss).ToList();
-        var payables = await LoadPayableLinesAsync(locationId, to);
-        var owed = payables.Where(l => l.RequestedAt <= to && (l.DecidedAt == null || l.DecidedAt > to)).ToList();
+        var requests = await LoadPendingLinesAsync(locationId, to);
+        var pending = requests.Where(l => l.RequestedAt <= to && (l.DecidedAt == null || l.DecidedAt > to)).ToList();
 
         static decimal Net(IEnumerable<SalesFact> f) =>
-            f.Sum(x => x.Gross - x.Discount - x.Returns + x.ReturnsReversed + x.MiscSales);
+            f.Sum(x => x.Gross - x.Discount - x.Returns + x.MiscSales);
 
         return new NetSalesSummaryDto
         {
             NetSales = Net(facts),
-            RefundsOwed = owed.Sum(l => l.Amount),
-            RefundsOwedCount = owed.Select(l => (l.OrderId, l.RequestedAt)).Distinct().Count(),
+            RefundsPending = pending.Sum(l => l.Amount),
+            RefundsPendingCount = pending.Select(l => (l.OrderId, l.RequestedAt)).Distinct().Count(),
             NetSalesByLocation = facts
                 .Where(f => f.LocationId.HasValue)
                 .GroupBy(f => f.LocationId!.Value)
                 .ToDictionary(g => g.Key, g => Net(g)),
-            RefundsOwedByLocation = owed
+            RefundsPendingByLocation = pending
                 .Where(l => l.LocationId.HasValue)
                 .GroupBy(l => l.LocationId!.Value)
                 .ToDictionary(g => g.Key, g => g.Sum(l => l.Amount)),
@@ -728,9 +724,8 @@ public class AnalyticsService : IAnalyticsService
         totals.GrossSales = facts.Sum(f => f.Gross);
         totals.Discounts = facts.Sum(f => f.Discount);
         totals.Returns = facts.Sum(f => f.Returns);
-        totals.ReturnsReversed = facts.Sum(f => f.ReturnsReversed);
         totals.MiscSales = facts.Sum(f => f.MiscSales);
-        totals.NetSales = totals.GrossSales - totals.Returns + totals.ReturnsReversed - totals.Discounts + totals.MiscSales;
+        totals.NetSales = totals.GrossSales - totals.Returns - totals.Discounts + totals.MiscSales;
         totals.Transactions = facts.Where(f => f.OrderId.HasValue).Select(f => f.OrderId).Distinct().Count();
         totals.UnitsSold = facts.Sum(f => f.Units);
         totals.RefundCount = facts.Where(f => f.RefundKey != null).Select(f => f.RefundKey).Distinct().Count();
