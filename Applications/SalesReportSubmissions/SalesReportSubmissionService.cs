@@ -18,7 +18,7 @@ public sealed record SubmissionResponse(int StatusCode, object Body);
 /// <summary>
 /// Emails a signed Sales Report to the configured owner (issue #30). A Manager or General Manager
 /// signs the report they reviewed; the server rechecks their role and branch scope, rebuilds the
-/// report, refuses it if the figures changed, renders the PDF and sends one copy through Gmail.
+/// report, refuses it if the figures changed, renders the PDF and sends one copy through the Gmail mailer.
 /// Each confirmation is one row: repeats return that row instead of sending again, and a delivery
 /// Gmail never confirmed is only resent when the signer explicitly asks.
 /// </summary>
@@ -396,9 +396,9 @@ public sealed class SalesReportSubmissionService
     private string? NotConfiguredMessage()
     {
         if (_options.IsReady) return null;
-        var who = !_options.HasRecipient && !_options.HasSender ? "the owner's email address and the Gmail sender are"
+        var who = !_options.HasRecipient && !_options.HasSender ? "the owner's email address and the mailer are"
             : !_options.HasRecipient ? "the owner's email address is"
-            : "the Gmail sender is";
+            : "the mailer (Google Apps Script) is";
         return $"Emailing the Sales Report is not set up: {who} not configured on the server. " +
                "Ask the administrator to finish the setup. You can still print the report or download it as Excel.";
     }

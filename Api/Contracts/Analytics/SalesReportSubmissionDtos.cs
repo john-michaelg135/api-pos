@@ -52,7 +52,7 @@ public class SalesReportSubmissionDto
 /// <summary>What the signing dialog shows before anything is sent.</summary>
 public class SalesReportSubmissionSettingsDto
 {
-    /// <summary>Both the owner's address and the Gmail sender are configured.</summary>
+    /// <summary>Both the owner's address and the mailer are configured.</summary>
     public bool Ready { get; set; }
 
     /// <summary>The configured owner's address (read-only in the dialog).</summary>

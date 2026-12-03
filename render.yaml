@@ -108,16 +108,12 @@ services:
       # The owner who receives each signed report. Managers never type an address.
       - key: SALES_REPORT_OWNER_EMAIL
         sync: false
-      # Dedicated Gmail account that sends it, and its OAuth client + refresh token
-      # for the gmail.send scope only. Unset = Submit explains what's missing;
-      # print and Excel keep working.
-      - key: GMAIL_SENDER_ADDRESS
+      # The Google Apps Script web app that sends it from the dedicated Gmail account
+      # (deploy/sales-report-mailer.gs), and the shared secret pasted into that script.
+      # Unset = Submit explains what's missing; print and Excel keep working.
+      - key: SALES_REPORT_MAILER_URL
         sync: false
-      - key: GMAIL_OAUTH_CLIENT_ID
-        sync: false
-      - key: GMAIL_OAUTH_CLIENT_SECRET
-        sync: false
-      - key: GMAIL_OAUTH_REFRESH_TOKEN
+      - key: SALES_REPORT_MAILER_SECRET
         sync: false
 
       # ── Payments (Xendit) ──

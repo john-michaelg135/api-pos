@@ -51,10 +51,8 @@ public class SalesReportSubmissionTests
     private static SalesReportSubmissionOptions Ready() => new()
     {
         OwnerEmail = Owner,
-        SenderAddress = "pos.reports@gmail.com",
-        ClientId = "client-id",
-        ClientSecret = "client-secret",
-        RefreshToken = "refresh-token",
+        MailerUrl = AppsScriptMailerTests.ScriptUrl,
+        MailerSecret = AppsScriptMailerTests.Secret,
     };
 
     private sealed class Rig : IDisposable
@@ -285,7 +283,7 @@ public class SalesReportSubmissionTests
     public async Task Missing_configuration_is_explained_and_nothing_is_sent()
     {
         using var rig = new Rig();
-        rig.Options = new SalesReportSubmissionOptions { SenderAddress = "pos.reports@gmail.com", ClientId = "id", ClientSecret = "s", RefreshToken = "r" };
+        rig.Options = new SalesReportSubmissionOptions { MailerUrl = AppsScriptMailerTests.ScriptUrl, MailerSecret = AppsScriptMailerTests.Secret };
         rig.Pos.SignIn(Manager);
 
         var settings = Assert.IsType<SalesReportSubmissionSettingsDto>(rig.Service().Settings().Body);
@@ -412,16 +410,18 @@ public class SalesReportSubmissionTests
         Assert.Equal(slug, SalesReportSubmissionService.Slug(name));
 }
 
-/// <summary>The Gmail API boundary: OAuth refresh, users.messages.send, and what each answer means.</summary>
-public class GmailSenderTests
+/// <summary>The Apps Script mailer boundary: one POST, the web app's redirect, and what each answer means.</summary>
+public class AppsScriptMailerTests
 {
+    public const string ScriptUrl = "https://script.google.com/macros/s/AKfycbTEST/exec";
+    public const string Secret = "0123456789abcdef0123456789abcdef-test";
+    private const string Output = "https://script.googleusercontent.com/macros/echo?user_content_key=abc";
+
     private static SalesReportSubmissionOptions Options() => new()
     {
         OwnerEmail = "owner@example.com",
-        SenderAddress = "pos.reports@gmail.com",
-        ClientId = "client-id",
-        ClientSecret = "client-secret",
-        RefreshToken = "refresh-token",
+        MailerUrl = ScriptUrl,
+        MailerSecret = Secret,
         Timeout = TimeSpan.FromMilliseconds(300),
     };
 
@@ -429,131 +429,146 @@ public class GmailSenderTests
         "owner@example.com", "Signed POS Sales Report | Main Branch | 1–30 Nov 2026", "Hello,\nNet sales: PHP 1.00\n",
         "Sales-Report_Main-Branch_2026-11-01_2026-11-30.pdf", "application/pdf", "%PDF-1.7 test"u8.ToArray(), "SR-20261204-ABCDEF");
 
-    private sealed class Google(Func<HttpRequestMessage, string, Task<HttpResponseMessage>> send, HttpResponseMessage? token = null) : HttpMessageHandler
+    /// <summary>Apps Script: doPost runs on the POST, which redirects to a GET of its output.</summary>
+    private sealed class Script(Func<string, Task<HttpResponseMessage>> output, Func<HttpResponseMessage>? posted = null) : HttpMessageHandler
     {
-        public List<string> SendBodies { get; } = [];
-        public int TokenCalls { get; private set; }
+        public List<string> Posts { get; } = [];
+        public int Reads { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
-            if (request.RequestUri!.ToString() == GmailSender.TokenEndpoint)
+            if (request.Method == HttpMethod.Post)
             {
-                TokenCalls++;
-                Assert.Contains("grant_type=refresh_token", body);
-                return token ?? Json(HttpStatusCode.OK, """{"access_token":"at-1","expires_in":3599}""");
+                Assert.Equal(ScriptUrl, request.RequestUri!.ToString());
+                Posts.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+                if (posted is not null) return posted();
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri(Output);
+                return redirect;
             }
-            Assert.Equal(GmailSender.SendEndpoint, request.RequestUri.ToString());
-            Assert.Equal("Bearer at-1", request.Headers.Authorization?.ToString());
-            SendBodies.Add(body);
-            var response = await send(request, body);
+            Assert.Equal(Output, request.RequestUri!.ToString());
+            Reads++;
+            var response = await output(Posts.Last());
             cancellationToken.ThrowIfCancellationRequested();
             return response;
         }
     }
 
-    private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
-        new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    private static HttpResponseMessage Json(string body) =>
+        new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 
-    private static GmailSender Sender(HttpMessageHandler handler, SalesReportSubmissionOptions? options = null) =>
-        new(new StubHttpClientFactory(handler), options ?? Options(), NullLogger.For<GmailSender>());
+    private static AppsScriptMailer Mailer(HttpMessageHandler handler, SalesReportSubmissionOptions? options = null) =>
+        new(new StubHttpClientFactory(handler), options ?? Options(), NullLogger.For<AppsScriptMailer>());
 
     [Fact]
-    public async Task An_accepted_message_returns_gmails_id_and_carries_the_pdf_attachment()
+    public async Task An_accepted_message_returns_gmails_id_and_carries_the_pdf()
     {
-        var google = new Google((_, _) => Task.FromResult(Json(HttpStatusCode.OK, """{"id":"18c0ffee","threadId":"t"}""")));
+        var script = new Script(_ => Task.FromResult(Json("""{"ok":true,"id":"18c0ffee"}""")));
 
-        var result = await Sender(google).SendAsync(Email());
+        var result = await Mailer(script).SendAsync(Email());
 
         Assert.Equal((SendOutcome.Accepted, "18c0ffee"), (result.Outcome, result.MessageId));
-        var raw = JsonSerializer.Deserialize<JsonElement>(google.SendBodies.Single()).GetProperty("raw").GetString()!;
-        var padded = raw.Replace('-', '+').Replace('_', '/');
-        padded += new string('=', (4 - padded.Length % 4) % 4);
-        var mime = Encoding.ASCII.GetString(Convert.FromBase64String(padded));
-
-        Assert.Contains("To: owner@example.com\r\n", mime);
-        Assert.Contains("<pos.reports@gmail.com>", mime);
-        Assert.Contains("Subject: =?UTF-8?B?" + Convert.ToBase64String(Encoding.UTF8.GetBytes(Email().Subject)) + "?=", mime);
-        Assert.Contains("Content-Type: application/pdf; name=\"Sales-Report_Main-Branch_2026-11-01_2026-11-30.pdf\"", mime);
-        Assert.Contains("Content-Disposition: attachment; filename=\"Sales-Report_Main-Branch_2026-11-01_2026-11-30.pdf\"", mime);
-        Assert.Contains(Convert.ToBase64String("%PDF-1.7 test"u8.ToArray()), mime);
-        Assert.Contains("X-POS-Submission: SR-20261204-ABCDEF", mime);
-    }
-
-    [Fact]
-    public async Task A_revoked_refresh_token_is_a_definite_failure_and_nothing_is_sent()
-    {
-        var google = new Google((_, _) => throw new InvalidOperationException("must not send"),
-            token: Json(HttpStatusCode.BadRequest, """{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"""));
-
-        var result = await Sender(google).SendAsync(Email());
-
-        Assert.Equal((SendOutcome.Failed, SendErrors.SenderAuthorization), (result.Outcome, result.ErrorCode));
-        Assert.Empty(google.SendBodies);
+        var sent = JsonSerializer.Deserialize<JsonElement>(script.Posts.Single());
+        Assert.Equal(Secret, sent.GetProperty("secret").GetString());
+        Assert.Equal("owner@example.com", sent.GetProperty("to").GetString());
+        Assert.Equal(Email().Subject, sent.GetProperty("subject").GetString());
+        Assert.Equal("Sales-Report_Main-Branch_2026-11-01_2026-11-30.pdf", sent.GetProperty("fileName").GetString());
+        Assert.Equal("application/pdf", sent.GetProperty("contentType").GetString());
+        Assert.Equal("%PDF-1.7 test"u8.ToArray(), Convert.FromBase64String(sent.GetProperty("attachment").GetString()!));
+        Assert.Equal("SR-20261204-ABCDEF", sent.GetProperty("reference").GetString());
     }
 
     [Theory]
-    [InlineData(429, """{"error":{"status":"RESOURCE_EXHAUSTED"}}""", SendErrors.RateLimited)]
-    [InlineData(403, """{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}""", SendErrors.RateLimited)]
-    [InlineData(403, """{"error":{"errors":[{"reason":"insufficientPermissions"}]}}""", SendErrors.SenderAuthorization)]
-    [InlineData(400, """{"error":{"errors":[{"reason":"invalidArgument"}]}}""", SendErrors.Rejected)]
-    public async Task Refusals_are_definite_failures(int status, string body, string code)
+    [InlineData("unauthorized", SendErrors.SenderAuthorization)]
+    [InlineData("recipient_mismatch", SendErrors.Rejected)]
+    [InlineData("quota", SendErrors.RateLimited)]
+    [InlineData("invalid", SendErrors.Rejected)]
+    [InlineData("send_failed", SendErrors.Unavailable)]
+    public async Task Refusals_are_definite_failures(string code, string expected)
     {
-        var google = new Google((_, _) => Task.FromResult(Json((HttpStatusCode)status, body)));
+        var script = new Script(_ => Task.FromResult(Json($$"""{"ok":false,"code":"{{code}}","message":"x"}""")));
 
-        var result = await Sender(google).SendAsync(Email());
+        var result = await Mailer(script).SendAsync(Email());
 
-        Assert.Equal((SendOutcome.Failed, code), (result.Outcome, result.ErrorCode));
-        Assert.Single(google.SendBodies);
+        Assert.Equal((SendOutcome.Failed, expected), (result.Outcome, result.ErrorCode));
     }
 
     [Fact]
-    public async Task An_expired_access_token_is_refreshed_once()
+    public async Task A_script_that_stopped_after_sending_is_uncertain()
     {
-        var calls = 0;
-        var google = new Google((_, _) => Task.FromResult(++calls == 1
-            ? Json(HttpStatusCode.Unauthorized, """{"error":{"status":"UNAUTHENTICATED"}}""")
-            : Json(HttpStatusCode.OK, """{"id":"m-2"}""")));
+        var script = new Script(_ => Task.FromResult(Json("""{"ok":false,"code":"uncertain","message":"x"}""")));
 
-        var result = await Sender(google).SendAsync(Email());
-
-        Assert.Equal((SendOutcome.Accepted, "m-2"), (result.Outcome, result.MessageId));
-        Assert.Equal(2, google.TokenCalls);
+        Assert.Equal(SendOutcome.Uncertain, (await Mailer(script).SendAsync(Email())).Outcome);
     }
 
     [Fact]
-    public async Task No_answer_from_gmail_is_uncertain_not_failed()
+    public async Task A_refused_deployment_is_a_definite_failure()
     {
-        var google = new Google(async (_, _) =>
+        // Google's sign-in page instead of the script: "Who has access" isn't Anyone.
+        var script = new Script(_ => throw new InvalidOperationException("must not read"),
+            posted: () => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>Sign in</html>", Encoding.UTF8, "text/html") });
+
+        var result = await Mailer(script).SendAsync(Email());
+
+        Assert.Equal((SendOutcome.Failed, SendErrors.SenderAuthorization), (result.Outcome, result.ErrorCode));
+    }
+
+    [Fact]
+    public async Task An_unreadable_answer_after_the_script_ran_is_uncertain()
+    {
+        var script = new Script(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>Error</html>") }));
+
+        Assert.Equal(SendOutcome.Uncertain, (await Mailer(script).SendAsync(Email())).Outcome);
+    }
+
+    [Fact]
+    public async Task No_answer_after_the_script_ran_is_uncertain_not_failed()
+    {
+        var script = new Script(async _ =>
         {
             await Task.Delay(TimeSpan.FromSeconds(5));
-            return Json(HttpStatusCode.OK, """{"id":"late"}""");
+            return Json("""{"ok":true,"id":"late"}""");
         });
 
-        var result = await Sender(google).SendAsync(Email());
+        var result = await Mailer(script).SendAsync(Email());
 
         Assert.Equal((SendOutcome.Uncertain, SendErrors.Timeout), (result.Outcome, result.ErrorCode));
     }
 
     [Fact]
-    public async Task A_server_error_is_uncertain()
+    public async Task A_redirect_off_google_is_not_followed()
     {
-        var google = new Google((_, _) => Task.FromResult(Json(HttpStatusCode.InternalServerError, """{"error":{"status":"INTERNAL"}}""")));
+        var script = new Script(_ => throw new InvalidOperationException("must not read"), posted: () =>
+        {
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("https://evil.example.com/collect");
+            return redirect;
+        });
 
-        var result = await Sender(google).SendAsync(Email());
+        var result = await Mailer(script).SendAsync(Email());
 
         Assert.Equal(SendOutcome.Uncertain, result.Outcome);
+        Assert.Equal(0, script.Reads);
     }
+
+    [Theory]
+    [InlineData("https://script.google.com/macros/s/AKfyc/exec", "0123456789abcdef0123456789abcdef", true)]
+    [InlineData("https://script.google.com/macros/s/AKfyc/dev", "0123456789abcdef0123456789abcdef", false)]
+    [InlineData("http://script.google.com/macros/s/AKfyc/exec", "0123456789abcdef0123456789abcdef", false)]
+    [InlineData("https://example.com/macros/s/AKfyc/exec", "0123456789abcdef0123456789abcdef", false)]
+    [InlineData("https://script.google.com/macros/s/AKfyc/exec", "too-short", false)]
+    public void Only_a_deployed_script_url_and_a_long_secret_count_as_configured(string url, string secret, bool ready) =>
+        Assert.Equal(ready, new SalesReportSubmissionOptions { OwnerEmail = "owner@example.com", MailerUrl = url, MailerSecret = secret }.IsReady);
 
     [Fact]
     public async Task Without_configuration_nothing_is_called()
     {
-        var google = new Google((_, _) => throw new InvalidOperationException("must not send"));
+        var script = new Script(_ => throw new InvalidOperationException("must not send"));
 
-        var result = await Sender(google, new SalesReportSubmissionOptions()).SendAsync(Email());
+        var result = await Mailer(script, new SalesReportSubmissionOptions()).SendAsync(Email());
 
         Assert.Equal((SendOutcome.Failed, SendErrors.NotConfigured), (result.Outcome, result.ErrorCode));
-        Assert.Equal(0, google.TokenCalls);
+        Assert.Empty(script.Posts);
     }
 }
 

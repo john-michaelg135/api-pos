@@ -1,53 +1,57 @@
 namespace Applications.SalesReportSubmissions;
 
 /// <summary>
-/// Where a signed Sales Report goes, and the Gmail account that sends it. All server-side:
-/// managers never type an address, and the client can't choose one.
-/// The sender is a dedicated Gmail account authorised once for the gmail.send scope; see
-/// SALES-REPORT-EMAIL.md for provisioning the refresh token and rotating credentials.
+/// Where a signed Sales Report goes, and the mailer that sends it. All server-side: managers never
+/// type an address, and the client can't choose one.
+/// The mailer is a Google Apps Script web app deployed from a dedicated Gmail account
+/// (deploy/sales-report-mailer.gs); it sends through that account's Gmail. See SALES-REPORT-EMAIL.md.
 /// </summary>
 public sealed class SalesReportSubmissionOptions
 {
     public const string OwnerEmailVariable = "SALES_REPORT_OWNER_EMAIL";
-    public const string SenderAddressVariable = "GMAIL_SENDER_ADDRESS";
-    public const string SenderNameVariable = "GMAIL_SENDER_NAME";
-    public const string ClientIdVariable = "GMAIL_OAUTH_CLIENT_ID";
-    public const string ClientSecretVariable = "GMAIL_OAUTH_CLIENT_SECRET";
-    public const string RefreshTokenVariable = "GMAIL_OAUTH_REFRESH_TOKEN";
+    public const string MailerUrlVariable = "SALES_REPORT_MAILER_URL";
+    public const string MailerSecretVariable = "SALES_REPORT_MAILER_SECRET";
+    public const string SenderNameVariable = "SALES_REPORT_SENDER_NAME";
+
+    /// <summary>The shared secret must be at least this long (a random string, not a password).</summary>
+    public const int MinSecretLength = 32;
 
     /// <summary>The owner who receives every signed report (one copy).</summary>
     public string? OwnerEmail { get; init; }
 
-    /// <summary>The dedicated Gmail account the OAuth refresh token belongs to.</summary>
-    public string? SenderAddress { get; init; }
+    /// <summary>The Apps Script web app's /exec URL (https://script.google.com/macros/s/…/exec).</summary>
+    public string? MailerUrl { get; init; }
+
+    /// <summary>The same random string as SECRET in the script.</summary>
+    public string? MailerSecret { get; init; }
 
     public string SenderName { get; init; } = "Bren Raphael's POS";
-    public string? ClientId { get; init; }
-    public string? ClientSecret { get; init; }
-    public string? RefreshToken { get; init; }
 
-    /// <summary>Deadline for one call to Google (token refresh or send).</summary>
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(30);
+    /// <summary>Deadline for one call to the mailer (Apps Script can take several seconds).</summary>
+    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(45);
 
     public bool HasRecipient => IsEmail(OwnerEmail);
 
-    public bool HasSender =>
-        IsEmail(SenderAddress) &&
-        !string.IsNullOrWhiteSpace(ClientId) &&
-        !string.IsNullOrWhiteSpace(ClientSecret) &&
-        !string.IsNullOrWhiteSpace(RefreshToken);
+    public bool HasMailerUrl =>
+        Uri.TryCreate(MailerUrl, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        uri.Host == "script.google.com" &&
+        uri.AbsolutePath.StartsWith("/macros/s/", StringComparison.Ordinal) &&
+        uri.AbsolutePath.EndsWith("/exec", StringComparison.Ordinal);
+
+    public bool HasSecret => (MailerSecret?.Length ?? 0) >= MinSecretLength;
+
+    public bool HasSender => HasMailerUrl && HasSecret;
 
     public bool IsReady => HasRecipient && HasSender;
 
-    /// <summary>Names of the settings still missing (never their values).</summary>
+    /// <summary>Names of the settings still missing or invalid (never their values).</summary>
     public IReadOnlyList<string> Missing()
     {
         var missing = new List<string>();
         if (!HasRecipient) missing.Add(OwnerEmailVariable);
-        if (!IsEmail(SenderAddress)) missing.Add(SenderAddressVariable);
-        if (string.IsNullOrWhiteSpace(ClientId)) missing.Add(ClientIdVariable);
-        if (string.IsNullOrWhiteSpace(ClientSecret)) missing.Add(ClientSecretVariable);
-        if (string.IsNullOrWhiteSpace(RefreshToken)) missing.Add(RefreshTokenVariable);
+        if (!HasMailerUrl) missing.Add(MailerUrlVariable);
+        if (!HasSecret) missing.Add(MailerSecretVariable);
         return missing;
     }
 
@@ -57,11 +61,9 @@ public sealed class SalesReportSubmissionOptions
         return new SalesReportSubmissionOptions
         {
             OwnerEmail = read(OwnerEmailVariable)?.Trim(),
-            SenderAddress = read(SenderAddressVariable)?.Trim(),
+            MailerUrl = read(MailerUrlVariable)?.Trim(),
+            MailerSecret = read(MailerSecretVariable)?.Trim(),
             SenderName = string.IsNullOrWhiteSpace(senderName) ? "Bren Raphael's POS" : senderName,
-            ClientId = read(ClientIdVariable)?.Trim(),
-            ClientSecret = read(ClientSecretVariable)?.Trim(),
-            RefreshToken = read(RefreshTokenVariable)?.Trim(),
         };
     }
 
