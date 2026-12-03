@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Applications.Interfaces;
 using Api.Contracts.OrderEntry;
+using Api.Contracts.SeniorPwd;
+using Applications.SeniorPwd;
 using Api.Middlewares;
 
 namespace Api.Controllers;
@@ -50,6 +52,42 @@ public class OrderEntryController : ControllerBase
         {
             var order = await _orderEntryService.CreateOrderAsync(dto);
             return CreatedAtAction(nameof(GetOrderById), new { orderId = order.OrderId }, order);
+        }
+        catch (SeniorPwdQuoteChangedException ex)
+        {
+            return Conflict(new SeniorPwdQuoteChangedDto { Message = ex.Message, Quote = ex.Quote });
+        }
+        catch (SeniorPwdRuleUnavailableException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+    }
+
+    // ── Issue #17: Senior/PWD preview at checkout ──
+
+    // POST api-pos/order-entry/senior-pwd-quote
+    // One unit of the chosen line, the configured rule, and what is left of this ID's allowance.
+    [HttpPost("senior-pwd-quote")]
+    [ProducesResponseType(typeof(SeniorPwdQuoteDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> QuoteSeniorPwd([FromBody] SeniorPwdQuoteRequestDto dto)
+    {
+        if (dto == null) return BadRequest("Quote data is required.");
+        var user = HttpContext.GetCurrentUser();
+        dto.LocationId ??= user?.LocationId;
+        if (PosRoleAuthorization.RequireLocationAccess(HttpContext, dto.LocationId) is { } denied) return denied;
+        try
+        {
+            return Ok(await _orderEntryService.QuoteSeniorPwdAsync(dto));
+        }
+        catch (SeniorPwdRuleUnavailableException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message });
         }
         catch (InvalidOperationException ex)
         {

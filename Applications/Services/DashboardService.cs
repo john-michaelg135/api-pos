@@ -275,7 +275,8 @@ public class DashboardService : IDashboardService
             select new
             {
                 At = refund.ApprovedAt!.Value,
-                Amount = item.UnitPrice * refund.QuantityToReturn,
+                // A Senior/PWD line (issue #17) refunds what was paid, saved on the request.
+                Amount = item.SeniorPwdDiscount != null ? refund.RefundAmount : item.UnitPrice * refund.QuantityToReturn,
                 LocationId = (int?)refund.LocationId,
                 order.OrderSource,
                 order.OrderType,

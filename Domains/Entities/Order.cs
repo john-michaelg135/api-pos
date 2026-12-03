@@ -31,6 +31,23 @@ public class Order
     public string? SeniorPwdCity { get; set; }
     public string? SeniorPwdProvince { get; set; }
     public string? SeniorPwdZipCode { get; set; }
+
+    // Senior/PWD discount applied at checkout (issue #17). Saved with the sale so receipts,
+    // reprints and refunds keep the rule the order was placed under. Null on older orders
+    // (which used the fixed 20% VAT-exempt formula) and on orders without the discount.
+    public string? SeniorPwdType { get; set; }              // Senior | PWD
+    public string? SeniorPwdIdKey { get; set; }             // ID number, upper-case, letters and digits only: the allowance key
+    public string? SeniorPwdDiscountKind { get; set; }      // percent | pesos
+    public long? SeniorPwdDiscountHundredths { get; set; }
+    public long? SeniorPwdLimitInCentavos { get; set; }
+    public string? SeniorPwdLimitPer { get; set; }          // day | week | month
+    public decimal? SeniorPwdDiscountAmount { get; set; }   // what this sale took off
+    public DateTime? SeniorPwdPeriodStart { get; set; }     // UTC start of the allowance period it counts toward
+    public decimal? SeniorPwdAllowanceUsed { get; set; }    // period total for this ID, including this sale
+    public string? SeniorPwdReductionReason { get; set; }   // allowance | price | exhausted, when the full discount wasn't given
+
+    /// <summary>Sent by the register so a retried submit returns the first sale instead of making a second.</summary>
+    public string? ClientRequestId { get; set; }
     
     // Legacy payment fields preserved for API backwards compatibility during gateway transitions
     public string PaymentMethod { get; set; } = "Cash";    // Cash, GCash, BankTransfer, COD

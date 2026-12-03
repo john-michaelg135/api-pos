@@ -146,6 +146,17 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.SeniorPwdCity).HasMaxLength(100);
             entity.Property(e => e.SeniorPwdProvince).HasMaxLength(100);
             entity.Property(e => e.SeniorPwdZipCode).HasMaxLength(20);
+            entity.Property(e => e.SeniorPwdType).HasMaxLength(10);
+            entity.Property(e => e.SeniorPwdIdKey).HasMaxLength(30);
+            entity.Property(e => e.SeniorPwdDiscountKind).HasMaxLength(10);
+            entity.Property(e => e.SeniorPwdLimitPer).HasMaxLength(10);
+            entity.Property(e => e.SeniorPwdDiscountAmount).HasColumnType("numeric(12,2)");
+            entity.Property(e => e.SeniorPwdAllowanceUsed).HasColumnType("numeric(12,2)");
+            entity.Property(e => e.SeniorPwdReductionReason).HasMaxLength(20);
+            entity.Property(e => e.ClientRequestId).HasMaxLength(64);
+            entity.HasIndex(e => e.ClientRequestId).IsUnique().HasFilter("\"ClientRequestId\" IS NOT NULL");
+            // Allowance lookups: this ID's discounts in the current period.
+            entity.HasIndex(e => new { e.SeniorPwdIdKey, e.CreatedAt }).HasFilter("\"SeniorPwdIdKey\" IS NOT NULL");
             entity.Property(e => e.PaymentMethod).IsRequired().HasMaxLength(20);
             entity.Property(e => e.PaymentStatus).IsRequired().HasMaxLength(20);
             entity.Property(e => e.OrderStatus).IsRequired().HasMaxLength(30);
@@ -194,7 +205,31 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.Quantity).IsRequired();
             entity.Property(e => e.UnitPrice).IsRequired().HasColumnType("numeric(10,2)");
             entity.Property(e => e.Subtotal).IsRequired().HasColumnType("numeric(12,2)");
+            entity.Property(e => e.SeniorPwdDiscount).HasColumnType("numeric(10,2)");
             entity.Property(e => e.CreatedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
+        });
+
+        // ── Senior/PWD discount rule (issue #17): one row, same contract and checks as CRMS ──
+        modelBuilder.Entity<SeniorPwdDiscountSetting>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).ValueGeneratedNever();
+            entity.Property(e => e.DiscountKind).IsRequired().HasMaxLength(10);
+            entity.Property(e => e.LimitPer).IsRequired().HasMaxLength(10);
+            entity.Property(e => e.ChangedById).HasMaxLength(100);
+            entity.Property(e => e.ChangedByName).HasMaxLength(150);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Singleton", "\"Id\" = 1");
+                t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Kind", "\"DiscountKind\" IN ('percent', 'pesos')");
+                t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Per", "\"LimitPer\" IN ('day', 'week', 'month')");
+                t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Amount",
+                    "\"DiscountHundredths\" > 0 AND \"DiscountHundredths\" <= 100000000 AND (\"DiscountKind\" <> 'percent' OR \"DiscountHundredths\" <= 10000)");
+                t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Limit",
+                    "\"LimitInCentavos\" > 0 AND \"LimitInCentavos\" <= 100000000 AND (\"DiscountKind\" <> 'pesos' OR \"DiscountHundredths\" <= \"LimitInCentavos\")");
+            });
+            // CRMS's default: 5% off one item, up to ₱125 per week.
+            entity.HasData(new SeniorPwdDiscountSetting { Id = 1, DiscountKind = "percent", DiscountHundredths = 500, LimitInCentavos = 12500, LimitPer = "week" });
         });
 
         // ── Stock (current quantity per variation per location) ──
@@ -613,6 +648,7 @@ public partial class PosDbContext : DbContext
     public DbSet<OrderRefundProof> OrderRefundProofs { get; set; }
     public DbSet<ProofFileTask> ProofFileTasks { get; set; }
     public DbSet<PosUserPin> PosUserPins { get; set; }
+    public DbSet<SeniorPwdDiscountSetting> SeniorPwdDiscountSettings { get; set; }
     public DbSet<PosStaffUser> PosStaffUsers { get; set; }
     public DbSet<StartingCash> StartingCashEntries { get; set; }
 }

@@ -109,6 +109,10 @@ namespace api_pos.Migrations
                     b.Property<decimal?>("ChangeAmount")
                         .HasColumnType("numeric(12,2)");
 
+                    b.Property<string>("ClientRequestId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("ContactPerson")
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
@@ -187,6 +191,9 @@ namespace api_pos.Migrations
                     b.Property<string>("RejectionRemarks")
                         .HasColumnType("text");
 
+                    b.Property<decimal?>("SeniorPwdAllowanceUsed")
+                        .HasColumnType("numeric(12,2)");
+
                     b.Property<string>("SeniorPwdBarangay")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -195,21 +202,53 @@ namespace api_pos.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<decimal?>("SeniorPwdDiscountAmount")
+                        .HasColumnType("numeric(12,2)");
+
+                    b.Property<long?>("SeniorPwdDiscountHundredths")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SeniorPwdDiscountKind")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
                     b.Property<string>("SeniorPwdId")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<string>("SeniorPwdIdKey")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<long?>("SeniorPwdLimitInCentavos")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SeniorPwdLimitPer")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("SeniorPwdName")
                         .HasMaxLength(150)
                         .HasColumnType("character varying(150)");
 
+                    b.Property<DateTime?>("SeniorPwdPeriodStart")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("SeniorPwdProvince")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("SeniorPwdReductionReason")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("SeniorPwdStreet")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
+
+                    b.Property<string>("SeniorPwdType")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
 
                     b.Property<string>("SeniorPwdZipCode")
                         .HasMaxLength(20)
@@ -234,12 +273,19 @@ namespace api_pos.Migrations
 
                     b.HasIndex("ApprovedAt");
 
+                    b.HasIndex("ClientRequestId")
+                        .IsUnique()
+                        .HasFilter("\"ClientRequestId\" IS NOT NULL");
+
                     b.HasIndex("CreatedAt");
 
                     b.HasIndex("LocationId");
 
                     b.HasIndex("OrderNumber")
                         .IsUnique();
+
+                    b.HasIndex("SeniorPwdIdKey", "CreatedAt")
+                        .HasFilter("\"SeniorPwdIdKey\" IS NOT NULL");
 
                     b.ToTable("Orders");
                 });
@@ -317,6 +363,9 @@ namespace api_pos.Migrations
 
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
+
+                    b.Property<decimal?>("SeniorPwdDiscount")
+                        .HasColumnType("numeric(10,2)");
 
                     b.Property<decimal>("Subtotal")
                         .HasColumnType("numeric(12,2)");
@@ -855,6 +904,64 @@ namespace api_pos.Migrations
                     b.HasIndex("Status", "ApprovedAt");
 
                     b.ToTable("RefundRequests");
+                });
+
+            modelBuilder.Entity("Domains.Entities.SeniorPwdDiscountSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ChangedById")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ChangedByName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<long>("DiscountHundredths")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("DiscountKind")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<long>("LimitInCentavos")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("LimitPer")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("SeniorPwdDiscountSettings", t =>
+                        {
+                            t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Amount", "\"DiscountHundredths\" > 0 AND \"DiscountHundredths\" <= 100000000 AND (\"DiscountKind\" <> 'percent' OR \"DiscountHundredths\" <= 10000)");
+
+                            t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Kind", "\"DiscountKind\" IN ('percent', 'pesos')");
+
+                            t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Limit", "\"LimitInCentavos\" > 0 AND \"LimitInCentavos\" <= 100000000 AND (\"DiscountKind\" <> 'pesos' OR \"DiscountHundredths\" <= \"LimitInCentavos\")");
+
+                            t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Per", "\"LimitPer\" IN ('day', 'week', 'month')");
+
+                            t.HasCheckConstraint("CK_SeniorPwdDiscountSettings_Singleton", "\"Id\" = 1");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            DiscountHundredths = 500L,
+                            DiscountKind = "percent",
+                            LimitInCentavos = 12500L,
+                            LimitPer = "week"
+                        });
                 });
 
             modelBuilder.Entity("Domains.Entities.StaffAlert", b =>

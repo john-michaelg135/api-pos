@@ -21,4 +21,10 @@ public class OrderResponseDto
     public DateTime CreatedAt { get; set; }
     public List<OrderItemResponseDto> Items { get; set; } = new();
     public List<PaymentResponseDto> Payments { get; set; } = new();
+
+    // Issue #17: the Senior/PWD discount saved with the sale (null when none, or on older orders).
+    public string? SeniorPwdType { get; set; }
+    /// <summary>Last four characters only: receipts never show the full ID number.</summary>
+    public string? SeniorPwdIdMasked { get; set; }
+    public Api.Contracts.SeniorPwd.SeniorPwdOrderDiscountDto? SeniorPwdDiscount { get; set; }
 }

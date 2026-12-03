@@ -573,14 +573,16 @@ public class AnalyticsService : IAnalyticsService
 
         foreach (var order in sales)
         {
-            var discounted = !string.IsNullOrWhiteSpace(order.SeniorPwdId);
+            // Older Senior/PWD sales (before issue #17) stored the discounted price on every unit;
+            // newer ones keep the shelf price and save the one-unit reduction, which is added back for gross.
+            var legacyDiscounted = !string.IsNullOrWhiteSpace(order.SeniorPwdId) && order.SeniorPwdDiscountKind == null;
             foreach (var item in order.OrderItems)
             {
-                // Senior/PWD lines store the discounted price; recover the list price
-                // (price ÷ 1.12 × 0.80 at checkout) so the discount shows as its own line.
-                var gross = discounted
+                // Legacy lines: recover the list price (price ÷ 1.12 × 0.80 at checkout) so the
+                // discount shows as its own line.
+                var gross = legacyDiscounted
                     ? Math.Round(item.UnitPrice * 1.12m / 0.80m, 2) * item.Quantity
-                    : item.Subtotal;
+                    : item.Subtotal + (item.SeniorPwdDiscount ?? 0m);
                 facts.Add(new SalesFact(
                     order.CreatedAt, BranchLabel(order.Location), ChannelLabel(order.OrderSource, order.OrderType),
                     PaymentLabel(order.PaymentMethod), item.VariationId,

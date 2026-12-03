@@ -51,6 +51,7 @@ builder.Services.AddSignalR(); // US-POS-025
 // Sprint 1
 builder.Services.AddScoped<IProductCatalogService, ProductCatalogService>();
 builder.Services.AddScoped<IOrderEntryService, OrderEntryService>();
+builder.Services.AddScoped<Applications.SeniorPwd.SeniorPwdDiscountService>(); // Senior/PWD rule and pricing (issue #17)
 builder.Services.AddScoped<ILocationService, LocationService>();
 builder.Services.AddScoped<IPortalUserDirectory, PortalUserDirectory>();
 builder.Services.AddHttpClient("EnterprisePortal", client =>

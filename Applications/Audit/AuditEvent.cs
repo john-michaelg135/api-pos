@@ -86,6 +86,9 @@ public static class AuditMetadata
         "reconciliation",
         "downpayment",
         "previous_location_id",
+        "previous_rule",
+        "new_rule",
+        "discount_amount",
     };
 }
 
