@@ -527,6 +527,28 @@ public class ProofFileStorageTests
     }
 
     [Fact]
+    public async Task Shipment_reference_survives_reload_and_carries_over_to_delivery()
+    {
+        using var w = new World(orderStatus: "Paid");
+        w.Pos.SignIn(Manager);
+        const string link = "https://example.com/tracking/4821";
+        foreach (var invalid in new[] { "", "booking-4821", "ftp://example.com/4821" })
+            await Assert.ThrowsAsync<InvalidOperationException>(() => w.Orders.UpdateOrderStatusAsync(4821,
+                new UpdateOrderStatusDto { Status = "Shipped", ShipmentCourierReference = invalid }));
+        var shipped = await w.Orders.UpdateOrderStatusAsync(4821, new UpdateOrderStatusDto
+        {
+            Status = "Shipped", ShipmentCourierReference = " " + link + " ",
+        });
+        Assert.Equal(link, shipped!.ShipmentCourierReference);
+        w.Pos.Db.ChangeTracker.Clear();
+        var delivered = await w.Orders.ConfirmInstitutionalDeliveryAsync(4821, new ConfirmInstitutionalDeliveryDto
+        {
+            ReceivedBy = "Front desk", DeliveredAt = DateTime.UtcNow, CourierReference = "replacement",
+        });
+        Assert.Equal(link, delivered!.DeliveryConfirmation!.CourierReference);
+    }
+
+    [Fact]
     public async Task Delivery_confirms_with_a_stored_photo_or_with_none_without_calling_storage()
     {
         using var w = new World(orderStatus: "Shipped");

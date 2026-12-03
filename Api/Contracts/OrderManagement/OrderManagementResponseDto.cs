@@ -6,6 +6,7 @@ namespace Api.Contracts.OrderManagement;
 public class OrderManagementResponseDto
 {
     public int OrderId { get; set; }
+    public string? ShipmentCourierReference { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
     public string OrderType { get; set; } = string.Empty;
     public string OrderSource { get; set; } = string.Empty;

@@ -388,7 +388,7 @@ public class OrderManagementService : IOrderManagementService
         if (deliveredAt < order.CreatedAt.AddMinutes(-1))
             throw new InvalidOperationException("Delivered on can't be before the order date.");
 
-        var courierReference = string.IsNullOrWhiteSpace(dto.CourierReference) ? null : dto.CourierReference.Trim();
+        var courierReference = order.ShipmentCourierReference ?? (string.IsNullOrWhiteSpace(dto.CourierReference) ? null : dto.CourierReference.Trim());
         if (courierReference?.Length > 500)
             throw new InvalidOperationException("Courier reference must not exceed 500 characters.");
 
@@ -826,6 +826,18 @@ public class OrderManagementService : IOrderManagementService
         }
 
         var now = DateTime.UtcNow;
+        if (targetStatus.Equals("Shipped", StringComparison.OrdinalIgnoreCase))
+        {
+            var reference = dto.ShipmentCourierReference?.Trim();
+            if (reference?.Length > 500)
+                throw new InvalidOperationException("Courier reference must not exceed 500 characters.");
+            if (!Uri.TryCreate(reference, UriKind.Absolute, out var link) ||
+                (link.Scheme != Uri.UriSchemeHttps && link.Scheme != Uri.UriSchemeHttp) ||
+                string.IsNullOrEmpty(link.Host) || reference!.Any(char.IsWhiteSpace) ||
+                !Uri.IsWellFormedUriString(reference, UriKind.Absolute))
+                throw new InvalidOperationException("Enter the full courier tracking link before confirming shipment.");
+            order.ShipmentCourierReference = reference;
+        }
         order.OrderStatus = targetStatus;
         order.ApprovedBy = await _staff.CurrentStaffIdAsync() ?? dto.UpdatedBy;
         order.UpdatedAt = now;
@@ -1808,6 +1820,7 @@ public class OrderManagementService : IOrderManagementService
         {
             OrderId               = order.OrderId,
             OrderNumber           = order.OrderNumber,
+            ShipmentCourierReference = order.ShipmentCourierReference,
             OrderType             = order.OrderType,
             OrderSource           = order.OrderSource,
             OrderStatus           = order.OrderStatus,

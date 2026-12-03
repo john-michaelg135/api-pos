@@ -3,6 +3,8 @@ namespace Domains.Entities;
 public class Order
 {
     public int OrderId { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(500)]
+    public string? ShipmentCourierReference { get; set; }
     public string OrderNumber { get; set; } = string.Empty;
     public int? CustomerId { get; set; }     // FK to customers (nullable for walk-in)
     public string? CustomerAuthId { get; set; } // Auth GUID from ms-authentication
