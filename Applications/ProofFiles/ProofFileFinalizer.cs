@@ -160,6 +160,7 @@ public sealed class ProofFileFinalizer : IProofFileFinalizer
     {
         ProofKinds.Delivery => _db.OrderDeliveryConfirmations.AnyAsync(c => c.OrderId == task.OrderId && c.ProofFileId == task.FileId, cancellationToken),
         ProofKinds.Refund => _db.OrderRefundProofs.AnyAsync(p => p.OrderId == task.OrderId && p.ProofFileId == task.FileId, cancellationToken),
+        ProofKinds.GcashReceipt => _db.GcashPaymentEvidence.AnyAsync(e => e.OrderId == task.OrderId && e.ReceiptFileId == task.FileId, cancellationToken),
         _ => Task.FromResult(false),
     };
 

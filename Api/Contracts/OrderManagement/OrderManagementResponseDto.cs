@@ -52,6 +52,8 @@ public class OrderManagementResponseDto
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public List<PaymentResponseDto> Payments { get; set; } = new();
+    // Issue #28: reference and receipt for each GCash transfer. Empty on orders from before evidence was collected.
+    public List<GcashPaymentEvidenceDto> GcashPayments { get; set; } = new();
     public List<OrderItemResponseDto> Items { get; set; } = new();
     public List<OrderStatusHistoryResponseDto> StatusHistory { get; set; } = new();
     public DeliveryConfirmationResponseDto? DeliveryConfirmation { get; set; }

@@ -37,7 +37,9 @@ public interface IOrderManagementService
 
     // Generic order status update (Order Manager only)
     Task<OrderManagementResponseDto?> UpdateOrderStatusAsync(int orderId, UpdateOrderStatusDto dto);
-    Task<OrderManagementResponseDto?> CompletePaymentAsync(int orderId, int confirmedBy);
+    // Issue #28: the balance is settled only with a new GCash reference and its own receipt.
+    Task<OrderManagementResponseDto?> CompletePaymentAsync(int orderId, int confirmedBy, CompletePaymentDto? dto = null);
+    Task<ProofImageResult?> GetGcashReceiptImageAsync(int orderId, int evidenceId);
 
     // EC-012: Order progress tracking
     Task<OrderTrackingDto?> GetOrderTrackingAsync(int orderId);

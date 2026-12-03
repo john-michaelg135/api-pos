@@ -44,4 +44,9 @@ public class CreateOrderDto
     public decimal? ExpectedTotal { get; set; }
     /// <summary>Unique per checkout attempt; a retry with the same id returns the first sale.</summary>
     public string? ClientRequestId { get; set; }
+
+    // Issue #28, GCash only: the transfer's reference number and the ready receipt upload
+    // (from order-entry/gcash-receipt-uploads, bound to this ClientRequestId).
+    public string? GcashReference { get; set; }
+    public string? GcashReceiptReference { get; set; }
 }

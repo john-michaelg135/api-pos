@@ -21,7 +21,10 @@ public sealed record ProofReference
 {
     [JsonPropertyName("f")] public required Guid FileId { get; init; }
     [JsonPropertyName("s")] public required string StaffId { get; init; }
+    /// <summary>0 for a GCash receipt taken at checkout, before the sale (and its order ID) exists.</summary>
     [JsonPropertyName("o")] public required int OrderId { get; init; }
+    /// <summary>The checkout or settlement attempt a GCash receipt belongs to; the save must name the same one.</summary>
+    [JsonPropertyName("a")] public string? AttemptId { get; init; }
     [JsonPropertyName("k")] public required string Kind { get; init; }
     [JsonPropertyName("n")] public required string Filename { get; init; }
     [JsonPropertyName("t")] public required string ContentType { get; init; }

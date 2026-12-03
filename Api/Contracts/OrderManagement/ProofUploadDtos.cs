@@ -7,6 +7,8 @@ public class ProofUploadRequestDto
     public string ContentType { get; set; } = string.Empty;
     /// <summary>Exact byte length of the JPEG Blob that will be PUT.</summary>
     public long Size { get; set; }
+    /// <summary>GCash receipts only: the checkout or settlement attempt the receipt belongs to.</summary>
+    public string? AttemptId { get; set; }
 }
 
 public class ProofUploadStartedDto
@@ -22,6 +24,8 @@ public class ProofUploadStartedDto
 public class ProofUploadConfirmDto
 {
     public string PendingReference { get; set; } = string.Empty;
+    /// <summary>GCash receipts only: the same attempt the upload was started for.</summary>
+    public string? AttemptId { get; set; }
 }
 
 public class ProofUploadReadyDto

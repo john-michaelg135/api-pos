@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Api.Middlewares;
 using Applications.Audit;
 using Applications.ProofFiles;
+using Applications.GcashPayments;
 using Applications.SeniorPwd;
 using Applications.StaffAlerts;
 using Microsoft.Extensions.Logging;
@@ -26,11 +27,14 @@ public class OrderManagementService : IOrderManagementService
     private readonly IProofFileFinalizer? _proofFinalizer;
     private readonly IFileStorage? _fileStorage;
     private readonly ILogger<OrderManagementService> _logger;
+    private readonly IGcashEvidenceService? _gcash;
 
     public OrderManagementService(PosDbContext db, IInventoryService inventoryService, IHttpContextAccessor httpContextAccessor, IAuditLogService auditLogService, IPosStaffIdentity staff,
-        IProofUploadService? proofUploads = null, IProofFileFinalizer? proofFinalizer = null, IFileStorage? fileStorage = null, ILogger<OrderManagementService>? logger = null)
+        IProofUploadService? proofUploads = null, IProofFileFinalizer? proofFinalizer = null, IFileStorage? fileStorage = null, ILogger<OrderManagementService>? logger = null,
+        IGcashEvidenceService? gcash = null)
     {
         _db = db;
+        _gcash = gcash;
         _staff = staff;
         _inventoryService = inventoryService;
         _httpContextAccessor = httpContextAccessor;
@@ -685,6 +689,8 @@ public class OrderManagementService : IOrderManagementService
             order.RefundProofPending = order.HasRefundProof && attaching.Contains((order.OrderId, ProofKinds.Refund));
         }
 
+        await AttachGcashPaymentsAsync(orders, orderIds);
+
         await AttachRefundQuantitiesAsync(orders, orderIds);
 
         var names = await _staff.NamesAsync(orders
@@ -882,7 +888,7 @@ public class OrderManagementService : IOrderManagementService
     // Institutional GCash downpayment: confirm remaining balance
     // ────────────────────────────────────────────────────
 
-    public async Task<OrderManagementResponseDto?> CompletePaymentAsync(int orderId, int confirmedBy)
+    public async Task<OrderManagementResponseDto?> CompletePaymentAsync(int orderId, int confirmedBy, CompletePaymentDto? dto = null)
     {
         var order = await _db.Orders
             .Include(o => o.OrderItems)
@@ -895,6 +901,11 @@ public class OrderManagementService : IOrderManagementService
         if (order == null) return null;
         EnsureCurrentUserCanAccessOrderLocation(order);
 
+        // A retry of a settlement that already went through (its response was lost) gets the recorded result.
+        var attemptId = dto?.AttemptId?.Trim();
+        if (!string.IsNullOrEmpty(attemptId) && await SettledByAttemptAsync(orderId, attemptId))
+            return await ReloadResponseAsync(orderId);
+
         if (order.PaymentStatus != "Partial")
             throw new InvalidOperationException($"Order {order.OrderNumber} has no outstanding balance.");
 
@@ -905,16 +916,31 @@ public class OrderManagementService : IOrderManagementService
         var balance = order.TotalAmount - alreadyPaid;
         var now = DateTime.UtcNow;
 
+        // Issue #28: the balance transfer needs its own unused reference and its own receipt, also on
+        // older orders whose downpayment was taken before evidence was collected. The amount comes
+        // from the outstanding balance, never from the screen.
+        GcashEvidenceInput? evidence = null;
         if (balance > 0)
         {
-            order.Payments.Add(new Payment
+            if (_gcash == null)
+                throw new GcashEvidenceException(StatusCodes.Status503ServiceUnavailable, "receipt", "GCash receipts can't be saved right now. Try again later.");
+            evidence = await _gcash.RequireAsync(orderId, dto?.GcashReference, dto?.GcashReceiptReference, attemptId);
+        }
+
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync() : null;
+        ProofFileTask? receiptTask = null;
+        if (balance > 0)
+        {
+            var payment = new Payment
             {
                 OrderId        = order.OrderId,
                 AmountPaid     = balance,
                 PaymentChannel = order.PaymentMethod,
                 PaymentStatus  = "Success",
                 PaidAt         = now
-            });
+            };
+            order.Payments.Add(payment);
+            receiptTask = await _gcash!.AddAsync(order, payment, GcashPaymentStages.Final, evidence!, now);
         }
 
         var currentStatus = order.OrderStatus;
@@ -926,13 +952,82 @@ public class OrderManagementService : IOrderManagementService
             order.OrderStatus = "Paid";
 
         var history = await RecordStatusHistoryAsync(order.OrderId, currentStatus, order.OrderStatus, confirmedBy,
-            $"Remaining GCash balance of ₱{balance:N2} confirmed in wallet. Order fully paid.");
+            evidence is null
+                ? $"Remaining GCash balance of ₱{balance:N2} confirmed in wallet. Order fully paid."
+                : $"Remaining GCash balance of ₱{balance:N2} confirmed in wallet (ref. {evidence.Reference}). Order fully paid.");
 
         _db.Orders.Update(order);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+            if (tx != null) await tx.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (_gcash?.Explain(ex) is { } refusal)
+        {
+            // Another register claimed the reference, the receipt or this balance first: this attempt
+            // leaves the order and its balance as they were.
+            if (tx != null) await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            if (!string.IsNullOrEmpty(attemptId) && await SettledByAttemptAsync(orderId, attemptId))
+                return await ReloadResponseAsync(orderId);
+            throw refusal;
+        }
+
+        if (receiptTask != null) await _gcash!.FinalizeAsync(receiptTask);
         await AuditOrderAsync(order, history, "payment_completed", "completed the payment for");
 
-        return MapToResponse(order);
+        return await ReloadResponseAsync(orderId);
+    }
+
+    private Task<bool> SettledByAttemptAsync(int orderId, string attemptId) =>
+        _db.GcashPaymentEvidence.AsNoTracking()
+            .AnyAsync(e => e.OrderId == orderId && e.Stage == GcashPaymentStages.Final && e.AttemptId == attemptId);
+
+    public async Task<ProofImageResult?> GetGcashReceiptImageAsync(int orderId, int evidenceId)
+    {
+        var order = await _db.Orders.AsNoTracking().FirstOrDefaultAsync(o => o.OrderId == orderId);
+        if (order == null) return null;
+        EnsureCurrentUserCanAccessOrderLocation(order);
+
+        var fileId = await _db.GcashPaymentEvidence.AsNoTracking()
+            .Where(e => e.Id == evidenceId && e.OrderId == orderId)
+            .Select(e => (Guid?)e.ReceiptFileId)
+            .FirstOrDefaultAsync();
+        return fileId == null ? null : await ResolveProofImageAsync(orderId, ProofKinds.GcashReceipt, fileId, null);
+    }
+
+    // Reference and receipt status for each GCash transfer on a page of orders (never the photos).
+    private async Task AttachGcashPaymentsAsync(List<OrderManagementResponseDto> orders, List<int> orderIds)
+    {
+        var rows = await _db.GcashPaymentEvidence
+            .AsNoTracking()
+            .Where(e => orderIds.Contains(e.OrderId))
+            .OrderBy(e => e.ConfirmedAt)
+            .Select(e => new { e.Id, e.OrderId, e.PaymentId, e.Stage, e.Amount, e.ReferenceNumber, e.ConfirmedAt, e.ConfirmedByName, e.ReceiptFileId })
+            .ToListAsync();
+        if (rows.Count == 0) return;
+
+        var pendingFiles = (await _db.ProofFileTasks
+            .AsNoTracking()
+            .Where(t => orderIds.Contains(t.OrderId) && t.Kind == ProofKinds.GcashReceipt &&
+                        (t.Stage == ProofFileTaskStages.Pending || t.Stage == ProofFileTaskStages.Linked))
+            .Select(t => t.FileId)
+            .ToListAsync()).ToHashSet();
+
+        var byOrder = rows.ToLookup(r => r.OrderId);
+        foreach (var order in orders)
+            order.GcashPayments = byOrder[order.OrderId].Select(r => new GcashPaymentEvidenceDto
+            {
+                Id = r.Id,
+                PaymentId = r.PaymentId,
+                Stage = r.Stage,
+                Label = GcashPaymentStages.Label(r.Stage),
+                Amount = r.Amount,
+                Reference = r.ReferenceNumber,
+                ConfirmedAt = r.ConfirmedAt,
+                ConfirmedByName = r.ConfirmedByName,
+                ReceiptPending = pendingFiles.Contains(r.ReceiptFileId),
+            }).ToList();
     }
 
     // ────────────────────────────────────────────────────

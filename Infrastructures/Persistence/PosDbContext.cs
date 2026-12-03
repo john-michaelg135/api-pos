@@ -501,6 +501,38 @@ public partial class PosDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        // Issue #28: one row per GCash transfer the cashier confirmed, with its reference and receipt.
+        modelBuilder.Entity<GcashPaymentEvidence>(entity =>
+        {
+            entity.ToTable("GcashPaymentEvidence");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).UseIdentityByDefaultColumn();
+            entity.Property(e => e.Stage).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.Amount).IsRequired().HasColumnType("numeric(12,2)");
+            entity.Property(e => e.ReferenceNumber).IsRequired().HasMaxLength(40);
+            entity.Property(e => e.ReceiptFileId).IsRequired().HasColumnType("uuid");
+            entity.Property(e => e.AttemptId).HasMaxLength(64);
+            entity.Property(e => e.ConfirmedByStaffId).HasMaxLength(100);
+            entity.Property(e => e.ConfirmedByName).HasMaxLength(200);
+            entity.Property(e => e.ConfirmedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
+            // The database decides concurrent submissions: a reference is used once in all of POS,
+            // whatever the order, branch, register or stage, and a receipt backs one transfer.
+            entity.HasIndex(e => e.ReferenceNumber).IsUnique().HasDatabaseName(GcashEvidenceIndexes.Reference);
+            entity.HasIndex(e => e.ReceiptFileId).IsUnique().HasDatabaseName(GcashEvidenceIndexes.Receipt);
+            // A stage is settled once per order: two registers can't both collect the same balance.
+            entity.HasIndex(e => new { e.OrderId, e.Stage }).IsUnique().HasDatabaseName(GcashEvidenceIndexes.OrderStage);
+            entity.HasIndex(e => e.PaymentId).IsUnique();
+
+            entity.HasOne(e => e.Order)
+                .WithMany()
+                .HasForeignKey(e => e.OrderId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Payment)
+                .WithMany()
+                .HasForeignKey(e => e.PaymentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<ProofFileTask>(entity =>
         {
             entity.ToTable("ProofFileTasks");
@@ -648,8 +680,17 @@ public partial class PosDbContext : DbContext
     public DbSet<OrderDeliveryConfirmation> OrderDeliveryConfirmations { get; set; }
     public DbSet<OrderRefundProof> OrderRefundProofs { get; set; }
     public DbSet<ProofFileTask> ProofFileTasks { get; set; }
+    public DbSet<GcashPaymentEvidence> GcashPaymentEvidence { get; set; }
     public DbSet<PosUserPin> PosUserPins { get; set; }
     public DbSet<SeniorPwdDiscountSetting> SeniorPwdDiscountSettings { get; set; }
     public DbSet<PosStaffUser> PosStaffUsers { get; set; }
     public DbSet<StartingCash> StartingCashEntries { get; set; }
+}
+
+/// <summary>Constraint names the GCash save maps to a field-level refusal.</summary>
+public static class GcashEvidenceIndexes
+{
+    public const string Reference = "IX_GcashPaymentEvidence_ReferenceNumber";
+    public const string Receipt = "IX_GcashPaymentEvidence_ReceiptFileId";
+    public const string OrderStage = "IX_GcashPaymentEvidence_OrderId_Stage";
 }
