@@ -67,13 +67,15 @@ public sealed record SeniorPwdDiscountRule(string Kind, long Hundredths, long Li
         if (amount is null)
             return SeniorPwdRuleResult.Fail(kind == Percent
                 ? "Enter the discount as a percentage such as 5 or 7.5."
-                : "Enter the discount in pesos such as 125 or 125.50.");
+                : "Enter the discount in whole pesos such as 30.");
+        // POS only: discounts are given in whole pesos so the drawer never runs centavos short or over.
+        if (kind == Pesos && amount % 100 != 0) return SeniorPwdRuleResult.Fail("Enter the discount in whole pesos such as 30.");
         if (amount <= 0) return SeniorPwdRuleResult.Fail("The discount must be more than zero.");
         if (kind == Percent && amount > 10_000) return SeniorPwdRuleResult.Fail("A percentage discount can be at most 100%.");
         if (kind == Pesos && amount > MaxInCentavos) return SeniorPwdRuleResult.Fail($"The discount can be at most {PesosText(MaxInCentavos)}.");
 
         var limit = ToHundredths(limitValue);
-        if (limit is null) return SeniorPwdRuleResult.Fail("Enter the limit in pesos such as 1500.");
+        if (limit is null || limit % 100 != 0) return SeniorPwdRuleResult.Fail("Enter the limit in whole pesos such as 1500.");
         if (limit <= 0) return SeniorPwdRuleResult.Fail("The limit must be more than ₱0.");
         if (limit > MaxInCentavos) return SeniorPwdRuleResult.Fail($"The limit can be at most {PesosText(MaxInCentavos)}.");
         if (kind == Pesos && amount > limit)
@@ -90,18 +92,27 @@ public sealed record SeniorPwdDiscountRule(string Kind, long Hundredths, long Li
     public decimal Limit => LimitInCentavos / 100m;
 
     /// <summary>
-    /// What one unit actually gets: the nominal benefit, capped at the unit price and at what is left of the
-    /// allowance. The reason says which cap cut it, or null when the full benefit applies.
+    /// What one unit actually gets, set so the unit's price after the discount is a whole peso: the cashier
+    /// collects exactly what the sale records, with no centavo short or over in the money audit.
+    /// The nominal benefit is rounded to the nearest peso (₱9.95 → ₱10, ₱4.45 → ₱4; ₱7.50 → ₱8 in the customer's
+    /// favour), then capped at the unit price and at what is left of the allowance. The allowance cap rounds down,
+    /// so a customer never goes over the limit. The reason says which cap cut it, or null when none did.
     /// </summary>
     public (decimal Discount, decimal Nominal, string? Reason) Apply(decimal unitPrice, decimal remainingAllowance)
     {
         var nominal = NominalDiscount(unitPrice);
         var remaining = Math.Max(0m, remainingAllowance);
         if (remaining == 0m) return (0m, nominal, SeniorPwdReductionReasons.Exhausted);
-        var discount = nominal;
+        // A price with centavos (₱99.50) takes its centavos off with the discount, so what is paid is still whole.
+        var cents = unitPrice - Math.Floor(unitPrice);
+        var discount = Math.Max(0m, Math.Round(nominal - cents, 0, MidpointRounding.AwayFromZero) + cents);
         string? reason = null;
         if (discount > unitPrice) { discount = unitPrice; reason = SeniorPwdReductionReasons.Price; }
-        if (discount > remaining) { discount = remaining; reason = SeniorPwdReductionReasons.Allowance; }
+        if (discount > remaining)
+        {
+            discount = Math.Max(0m, Math.Floor(remaining - cents) + cents);
+            reason = SeniorPwdReductionReasons.Allowance;
+        }
         return (discount, nominal, reason);
     }
 }
