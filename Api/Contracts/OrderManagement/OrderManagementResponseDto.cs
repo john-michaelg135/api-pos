@@ -39,6 +39,10 @@ public class OrderManagementResponseDto
     public string? SeniorPwdCity { get; set; }
     public string? SeniorPwdProvince { get; set; }
     public string? SeniorPwdZipCode { get; set; }
+    // Issue #17: the discount saved with the sale; null when none or on older (20%) orders.
+    public string? SeniorPwdType { get; set; }
+    public string? SeniorPwdIdMasked { get; set; }
+    public Api.Contracts.SeniorPwd.SeniorPwdOrderDiscountDto? SeniorPwdDiscount { get; set; }
 
     public int? SubmittedBy { get; set; }
     public int? ApprovedBy { get; set; }

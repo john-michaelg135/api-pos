@@ -9,6 +9,8 @@ public class OrderItemResponseDto
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal Subtotal { get; set; }
+    /// <summary>Senior/PWD reduction on one unit of this line (issue #17); null when none or on older orders.</summary>
+    public decimal? SeniorPwdDiscount { get; set; }
 
     // Filled on order-management lists: units already refunded, and units in a refund request awaiting approval.
     public int RefundedQuantity { get; set; }

@@ -56,11 +56,15 @@ public class RefundService : IRefundService
 
         var now = DateTime.UtcNow;
 
-        // What was actually paid for that line (Senior/PWD lines already hold the discounted price).
-        var unitPrice = await _db.OrderItems
-            .Where(i => i.OrderId == dto.OrderId && i.VariationId == dto.VariationId)
-            .Select(i => (decimal?)i.UnitPrice)
-            .FirstOrDefaultAsync() ?? 0m;
+        // What was actually paid for the units coming back. Older Senior/PWD lines hold the discounted
+        // price; newer ones (issue #17) keep the shelf price and take one unit's discount off, and that
+        // discounted unit is the first one returned.
+        var line = await _db.OrderItems.AsNoTracking()
+            .FirstOrDefaultAsync(i => i.OrderId == dto.OrderId && i.VariationId == dto.VariationId);
+        var returnedBefore = await _db.RefundRequests.AsNoTracking()
+            .Where(r => r.OrderId == dto.OrderId && r.VariationId == dto.VariationId
+                && (r.Status == "Approved" || r.Status == "Pending"))
+            .SumAsync(r => (int?)r.QuantityToReturn) ?? 0;
 
         // US-POS-016: Status is hardcoded to "Pending" — manager must review before any action
         var refund = new RefundRequest
@@ -69,7 +73,7 @@ public class RefundService : IRefundService
             VariationId     = dto.VariationId,
             LocationId      = dto.LocationId,
             QuantityToReturn = dto.QuantityToReturn,
-            RefundAmount    = unitPrice * dto.QuantityToReturn,
+            RefundAmount    = Applications.SeniorPwd.SeniorPwdRefunds.For(line, returnedBefore, dto.QuantityToReturn),
             Reason          = dto.Reason,
             RefundMethod    = RefundMethods.For(order.PaymentMethod),
             Status          = "Pending",

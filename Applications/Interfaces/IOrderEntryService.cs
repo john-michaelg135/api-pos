@@ -9,6 +9,8 @@ public interface IOrderEntryService
 
     // POS-006: Order creation and retrieval
     Task<OrderResponseDto> CreateOrderAsync(CreateOrderDto dto);
+    // Issue #17: checkout's Senior/PWD preview, priced like CreateOrderAsync
+    Task<Api.Contracts.SeniorPwd.SeniorPwdQuoteDto> QuoteSeniorPwdAsync(Api.Contracts.SeniorPwd.SeniorPwdQuoteRequestDto dto);
     Task<List<OrderResponseDto>> GetAllOrdersAsync();
     Task<OrderResponseDto?> GetOrderByIdAsync(int orderId);
 

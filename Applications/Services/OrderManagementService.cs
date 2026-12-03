@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Api.Middlewares;
 using Applications.Audit;
 using Applications.ProofFiles;
+using Applications.SeniorPwd;
 using Applications.StaffAlerts;
 using Microsoft.Extensions.Logging;
 
@@ -650,8 +651,12 @@ public class OrderManagementService : IOrderManagementService
                 }
             }
 
-            order.RefundedAmount = order.Items.Sum(i => i.UnitPrice * i.RefundedQuantity);
-            order.PendingRefundAmount = order.Items.Sum(i => i.UnitPrice * i.PendingRefundQuantity);
+            // A Senior/PWD line's discounted unit counts as the first one refunded.
+            static decimal Paid(OrderItemResponseDto i, int units) =>
+                units <= 0 ? 0m : i.UnitPrice * units - (i.SeniorPwdDiscount ?? 0m);
+            order.RefundedAmount = order.Items.Sum(i => Paid(i, i.RefundedQuantity));
+            order.PendingRefundAmount = order.Items.Sum(i =>
+                Paid(i, i.RefundedQuantity + i.PendingRefundQuantity) - Paid(i, i.RefundedQuantity));
         }
     }
 
@@ -1079,15 +1084,21 @@ public class OrderManagementService : IOrderManagementService
 
         var trimmedReason = reason.Trim();
         var requestedBy = await _staff.CurrentStaffIdAsync() ?? 0;
+        // A Senior/PWD sale's discounted unit is the first one back, so the refund is what was paid.
+        var returnedBefore = await LoadRefundQuantitiesAsync(order.OrderId);
+        decimal requestedAmount = 0m;
         foreach (var line in lines)
         {
+            var prior = returnedBefore.TryGetValue(line.VariationId, out var before) ? before.Approved + before.Pending : 0;
+            var lineAmount = SeniorPwdRefunds.For(LineOf(order, line.VariationId), prior, line.Quantity);
+            requestedAmount += lineAmount;
             await _db.RefundRequests.AddAsync(new RefundRequest
             {
                 OrderId = order.OrderId,
                 VariationId = line.VariationId,
                 LocationId = order.LocationId ?? 0,
                 QuantityToReturn = line.Quantity,
-                RefundAmount = UnitPriceOf(order, line.VariationId) * line.Quantity,
+                RefundAmount = lineAmount,
                 Reason = trimmedReason,
                 RefundMethod = RefundMethods.For(order.PaymentMethod),
                 Status = "Pending",
@@ -1111,7 +1122,7 @@ public class OrderManagementService : IOrderManagementService
                   + lines.Where(l => l.VariationId == g.Key).Sum(l => l.Quantity));
 
         var history = await RecordStatusHistoryAsync(order.OrderId, currentStatus, "Refund Requested", 1,
-            $"{trimmedReason} ({DescribeRefundLines(order, lines)})");
+            $"{trimmedReason} ({DescribeRefundLines(order, lines, requestedAmount)})");
         // One alert for the request however many items it covers, saved with it.
         RaiseOrderAlert(StaffAlertKinds.RefundRequested, order, history, CurrentPortalUserId(), requestIsPartial);
         _db.Orders.Update(order);
@@ -1207,14 +1218,13 @@ public class OrderManagementService : IOrderManagementService
         return string.Join(" · ", parts.Skip(1).Where(p => p.Length > 0));
     }
 
-    private static decimal UnitPriceOf(Order order, int variationId) =>
-        order.OrderItems.FirstOrDefault(i => i.VariationId == variationId)?.UnitPrice ?? 0m;
+    private static OrderItem? LineOf(Order order, int variationId) =>
+        order.OrderItems.FirstOrDefault(i => i.VariationId == variationId);
 
     // e.g. "2 × Ube Halaya (Large), 1 × Strawberry Jam; ₱540.00"
-    private static string DescribeRefundLines(Order order, IEnumerable<RefundLine> lines)
+    private static string DescribeRefundLines(Order order, IEnumerable<RefundLine> lines, decimal amount)
     {
         var list = lines.ToList();
-        var amount = list.Sum(l => UnitPriceOf(order, l.VariationId) * l.Quantity);
         var items = string.Join(", ", list.Select(l => $"{l.Quantity} × {ItemLabel(order, l.VariationId)}"));
         return $"{items}; ₱{amount:N2}";
     }
@@ -1280,7 +1290,8 @@ public class OrderManagementService : IOrderManagementService
                     VariationId = group.Key,
                     LocationId = order.LocationId ?? 0,
                     QuantityToReturn = left,
-                    RefundAmount = UnitPriceOf(order, group.Key) * left,
+                    RefundAmount = SeniorPwdRefunds.For(LineOf(order, group.Key),
+                        already.TryGetValue(group.Key, out var done) ? done.Approved : 0, left),
                     Reason = order.RejectionRemarks ?? "Refund",
                     RefundMethod = RefundMethods.For(order.PaymentMethod),
                     Status = "Pending",
@@ -1312,7 +1323,7 @@ public class OrderManagementService : IOrderManagementService
                       Refunded: (already.TryGetValue(g.Key, out var q) ? q.Approved : 0)
                           + pending.Where(r => r.VariationId == g.Key).Sum(r => r.QuantityToReturn)));
         var fullyRefunded = refundedAfter.Values.All(v => v.Refunded >= v.Bought);
-        var summary = DescribeRefundLines(order, pending.Select(r => new RefundLine(r.VariationId, r.QuantityToReturn)));
+        var summary = DescribeRefundLines(order, pending.Select(r => new RefundLine(r.VariationId, r.QuantityToReturn)), pending.Sum(r => r.RefundAmount));
         var requester = await RequesterPortalIdAsync(orderId, "Refund Requested");
 
         var currentStatus = order.OrderStatus;
@@ -1793,8 +1804,12 @@ public class OrderManagementService : IOrderManagementService
                 VariationName = oi.ProductVariation?.VariationName ?? string.Empty,
                 Quantity      = oi.Quantity,
                 UnitPrice     = oi.UnitPrice,
-                Subtotal      = oi.Subtotal
+                Subtotal      = oi.Subtotal,
+                SeniorPwdDiscount = oi.SeniorPwdDiscount
             }).ToList() ?? new(),
+            SeniorPwdType         = order.SeniorPwdType,
+            SeniorPwdIdMasked     = SeniorPwdIds.Masked(order.SeniorPwdId),
+            SeniorPwdDiscount     = order.OrderItems is null ? null : SeniorPwdDiscountService.Snapshot(order),
             StatusHistory = order.StatusHistory?.Select(sh => new OrderStatusHistoryResponseDto
             {
                 Id = sh.Id,

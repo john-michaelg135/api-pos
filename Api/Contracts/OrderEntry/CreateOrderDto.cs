@@ -32,4 +32,14 @@ public class CreateOrderDto
     public string? SeniorPwdCity { get; set; }
     public string? SeniorPwdProvince { get; set; }
     public string? SeniorPwdZipCode { get; set; }
+
+    // Issue #17: the configured Senior/PWD rule. The register never sends a discount amount;
+    // the server prices it from the saved rule and this customer's allowance.
+    public string? SeniorPwdType { get; set; }          // Senior | PWD
+    /// <summary>The line whose one unit gets the discount; omitted means the highest-priced line.</summary>
+    public int? SeniorPwdVariationId { get; set; }
+    /// <summary>The total the cashier confirmed. If the server's differs, the sale is refused (409) with the new quote.</summary>
+    public decimal? ExpectedTotal { get; set; }
+    /// <summary>Unique per checkout attempt; a retry with the same id returns the first sale.</summary>
+    public string? ClientRequestId { get; set; }
 }

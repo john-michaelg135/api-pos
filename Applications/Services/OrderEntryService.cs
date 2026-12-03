@@ -7,6 +7,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using Api.Middlewares;
 using Applications.Audit;
+using Applications.SeniorPwd;
+using Api.Contracts.SeniorPwd;
 using System.Globalization;
 using System.Text.RegularExpressions;
 
@@ -23,6 +25,7 @@ public class OrderEntryService : IOrderEntryService
     private readonly IAuditLogService _auditLogService;
 
     private readonly IPosStaffIdentity _staff;
+    private readonly SeniorPwdDiscountService _seniorPwd;
 
     public OrderEntryService(
         PosDbContext db,
@@ -30,9 +33,11 @@ public class OrderEntryService : IOrderEntryService
         IHttpContextAccessor httpContextAccessor,
         IXenditService xenditService,
         IAuditLogService auditLogService,
-        IPosStaffIdentity staff)
+        IPosStaffIdentity staff,
+        SeniorPwdDiscountService seniorPwd)
     {
         _db = db;
+        _seniorPwd = seniorPwd;
         _staff = staff;
         _inventoryService = inventoryService;
         _httpContextAccessor = httpContextAccessor;
@@ -146,6 +151,14 @@ public class OrderEntryService : IOrderEntryService
                 throw new InvalidOperationException("You are not authorized to create orders for other locations.");
         }
 
+        // A retried submit (same register request id) returns the sale already made, so a lost
+        // response never charges the customer or their Senior/PWD allowance twice.
+        var clientRequestId = string.IsNullOrWhiteSpace(dto.ClientRequestId) ? null : dto.ClientRequestId.Trim();
+        if (clientRequestId?.Length > 64)
+            throw new InvalidOperationException("Client request id must not exceed 64 characters.");
+        if (clientRequestId != null && await ExistingSaleAsync(clientRequestId, dto.LocationId) is { } repeated)
+            return repeated;
+
         await EnsureShiftIsOpenAsync(dto.LocationId, now);
 
         // Validate location exists (if provided)
@@ -164,6 +177,8 @@ public class OrderEntryService : IOrderEntryService
                 throw new InvalidOperationException($"Product variation with ID {cartItem.VariationId} not found.");
         }
 
+        var seniorPwd = dto.ApplyPwdDiscount ? RequireSeniorPwdCustomer(dto) : null;
+
         // Generate order number: ORD-YYYYMMDD-####
         var orderNumber = await GenerateOrderNumberAsync(now);
 
@@ -171,32 +186,32 @@ public class OrderEntryService : IOrderEntryService
         // confirming, like cash, so the sale completes immediately; no Xendit invoice is created.
         var isGcash = string.Equals(dto.PaymentMethod, "GCash", StringComparison.OrdinalIgnoreCase);
 
-        // Price the cart before creating the order (price snapshot, POS-004), so a short cash
-        // tender is rejected without leaving an orphan order behind.
-        decimal totalAmount = 0;
-        var pricedItems = new List<(int VariationId, int Quantity, decimal UnitPrice, decimal Subtotal)>();
-        foreach (var cartItem in dto.Items)
+        // Shelf prices for the cart (price snapshot, POS-004). Client-sent prices are ignored.
+        var lines = await PriceCartAsync(dto.Items);
+
+        // The order, its items and its payment are saved together; with the Senior/PWD discount the
+        // per-ID lock is held until then, so two registers can't both spend the last of an allowance.
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync() : null;
+
+        SeniorPwdQuoteDto? quote = null;
+        SeniorPwdDiscountRule? rule = null;
+        if (seniorPwd is { } customer)
         {
-            var activePrice = await _db.ProductPrices
-                .AsNoTracking()
-                .Where(pp => pp.VariationId == cartItem.VariationId && pp.IsActive && pp.Price > 0)
-                .FirstOrDefaultAsync();
+            var setting = await _seniorPwd.LoadAsync() ?? throw new SeniorPwdRuleUnavailableException();
+            rule = SeniorPwdDiscountService.RuleOf(setting);
+            await _seniorPwd.LockAllowanceAsync(customer.IdKey);
+            quote = await _seniorPwd.QuoteAsync(rule, SeniorPwdDiscountService.ToDto(setting), customer.IdKey,
+                lines, dto.SeniorPwdVariationId, now);
+        }
 
-            if (activePrice == null)
-                throw new InvalidOperationException(
-                    $"No active price found for variation ID {cartItem.VariationId}");
+        var totalAmount = quote?.Total ?? lines.Sum(l => l.UnitPrice * l.Quantity);
 
-            var finalUnitPrice = activePrice.Price;
-
-            // US-POS-032: Senior/PWD discount formula (Strip 12% VAT, deduct 20%)
-            if (dto.ApplyPwdDiscount)
-            {
-                finalUnitPrice = Math.Round((activePrice.Price / 1.12m) * 0.80m, 2);
-            }
-
-            var subtotal = finalUnitPrice * cartItem.Quantity;
-            totalAmount += subtotal;
-            pricedItems.Add((cartItem.VariationId, cartItem.Quantity, finalUnitPrice, subtotal));
+        // The cashier confirmed a total from the preview; if the rule or allowance moved since, stop
+        // before any money changes hands so the new total can be confirmed first.
+        if (dto.ExpectedTotal.HasValue && Math.Round(dto.ExpectedTotal.Value, 2) != totalAmount)
+        {
+            if (quote != null) throw new SeniorPwdQuoteChangedException(quote);
+            throw new InvalidOperationException($"The order total changed to ₱{totalAmount:N2}. Review the cart before taking payment.");
         }
 
         // The server works out the change from its own total, so the Money Audit's change
@@ -219,6 +234,7 @@ public class OrderEntryService : IOrderEntryService
             ChangeAmount = changeAmount,
             CreatedAt = now,
             UpdatedAt = now,
+            ClientRequestId = clientRequestId,
             ContactPerson = dto.ContactPerson,
             DeliveryAddress = dto.DeliveryAddress,
             InstitutionalStreet = dto.InstitutionalStreet,
@@ -226,61 +242,165 @@ public class OrderEntryService : IOrderEntryService
             InstitutionalProvince = dto.InstitutionalProvince,
             InstitutionalZipCode = dto.InstitutionalZipCode,
             CustomVariationNotes = dto.CustomVariationNotes,
-            SeniorPwdId = dto.SeniorPwdId,
-            SeniorPwdName = dto.SeniorPwdName,
-            SeniorPwdStreet = dto.SeniorPwdStreet,
-            SeniorPwdBarangay = dto.SeniorPwdBarangay,
-            SeniorPwdCity = dto.SeniorPwdCity,
-            SeniorPwdProvince = dto.SeniorPwdProvince,
-            SeniorPwdZipCode = dto.SeniorPwdZipCode
         };
-
-        await InsertOrderWithUniqueNumberAsync(order, now);
-
-
-        // Order items carry the price snapshot taken above (POS-004).
-        var orderItems = pricedItems.Select(p => new OrderItem
+        if (seniorPwd is { } who && quote != null && rule != null)
         {
-            OrderId = order.OrderId,
-            VariationId = p.VariationId,
-            Quantity = p.Quantity,
-            UnitPrice = p.UnitPrice,
-            Subtotal = p.Subtotal,
-            CreatedAt = now
-        }).ToList();
+            order.SeniorPwdId = dto.SeniorPwdId!.Trim();
+            order.SeniorPwdName = dto.SeniorPwdName?.Trim();
+            order.SeniorPwdStreet = dto.SeniorPwdStreet;
+            order.SeniorPwdBarangay = dto.SeniorPwdBarangay;
+            order.SeniorPwdCity = dto.SeniorPwdCity;
+            order.SeniorPwdProvince = dto.SeniorPwdProvince;
+            order.SeniorPwdZipCode = dto.SeniorPwdZipCode;
+            order.SeniorPwdType = who.Type;
+            order.SeniorPwdIdKey = who.IdKey;
+            order.SeniorPwdDiscountKind = rule.Kind;
+            order.SeniorPwdDiscountHundredths = rule.Hundredths;
+            order.SeniorPwdLimitInCentavos = rule.LimitInCentavos;
+            order.SeniorPwdLimitPer = rule.Per;
+            order.SeniorPwdDiscountAmount = quote.Discount;
+            order.SeniorPwdPeriodStart = quote.PeriodStart;
+            order.SeniorPwdAllowanceUsed = quote.AllowanceUsedBefore + quote.Discount;
+            order.SeniorPwdReductionReason = quote.ReductionReason;
+        }
 
-        await _db.OrderItems.AddRangeAsync(orderItems);
-        await _db.SaveChangesAsync();
-
-        await _db.Payments.AddAsync(new Payment
+        try
         {
-            OrderId = order.OrderId,
-            AmountPaid = order.TotalAmount,
-            PaymentChannel = dto.PaymentMethod,
-            PaymentStatus = "Success",
-            PaidAt = now
-        });
-        await _db.SaveChangesAsync();
-        await AuditOrderCreatedAsync(order, downpayment: false);
+            await InsertOrderWithUniqueNumberAsync(order, now);
 
-        // POS-011: Auto deduct stock per item at this location
-        if (order.LocationId.HasValue)
-        {
-            foreach (var item in orderItems)
+            // Order items carry the price snapshot taken above (POS-004). The discounted line keeps its
+            // shelf UnitPrice and records the reduction on one unit, so the other units stay full price.
+            var discountedLine = quote?.VariationId;
+            var orderItems = lines.Select(p =>
             {
-                try
+                var discount = p.VariationId == discountedLine ? quote!.Discount : (decimal?)null;
+                discountedLine = p.VariationId == discountedLine ? null : discountedLine; // one line only
+                return new OrderItem
                 {
-                    await _inventoryService.DeductStockAsync(item.VariationId, order.LocationId.Value, item.Quantity, order.OrderId, "Sale", order.OrderNumber);
-                }
-                catch (InvalidOperationException)
+                    OrderId = order.OrderId,
+                    VariationId = p.VariationId,
+                    Quantity = p.Quantity,
+                    UnitPrice = p.UnitPrice,
+                    SeniorPwdDiscount = discount,
+                    Subtotal = p.UnitPrice * p.Quantity - (discount ?? 0m),
+                    CreatedAt = now
+                };
+            }).ToList();
+
+            await _db.OrderItems.AddRangeAsync(orderItems);
+            await _db.Payments.AddAsync(new Payment
+            {
+                OrderId = order.OrderId,
+                AmountPaid = order.TotalAmount,
+                PaymentChannel = dto.PaymentMethod,
+                PaymentStatus = "Success",
+                PaidAt = now
+            });
+            await _db.SaveChangesAsync();
+            if (tx != null) await tx.CommitAsync();
+
+            await AuditOrderCreatedAsync(order, downpayment: false);
+
+            // POS-011: Auto deduct stock per item at this location
+            if (order.LocationId.HasValue)
+            {
+                foreach (var item in orderItems)
                 {
-                    // Stock may not be tracked for this item/location — log and continue
+                    try
+                    {
+                        await _inventoryService.DeductStockAsync(item.VariationId, order.LocationId.Value, item.Quantity, order.OrderId, "Sale", order.OrderNumber);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Stock may not be tracked for this item/location — log and continue
+                    }
                 }
             }
+        }
+        catch (DbUpdateException ex) when (clientRequestId != null
+            && ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "IX_Orders_ClientRequestId" })
+        {
+            // The same request finished on another connection first: hand back that sale.
+            if (tx != null) await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            return await ExistingSaleAsync(clientRequestId, dto.LocationId)
+                ?? throw new InvalidOperationException("This sale is already being saved. Check Order Management before trying again.");
         }
 
         // Return response with full details (order was just created, so it will always exist)
         return (await BuildOrderResponse(order.OrderId))!;
+    }
+
+    /// <summary>Checkout's Senior/PWD preview, priced by the same routine as <see cref="CreateOrderAsync"/>.</summary>
+    public async Task<SeniorPwdQuoteDto> QuoteSeniorPwdAsync(SeniorPwdQuoteRequestDto dto)
+    {
+        var currentUser = _httpContextAccessor.HttpContext?.GetCurrentUser();
+        if (currentUser != null && !PosRoleAuthorization.IsAdministrator(currentUser) &&
+            (!dto.LocationId.HasValue || !currentUser.LocationIds.Contains(dto.LocationId.Value)))
+            throw new InvalidOperationException("You are not authorized to price orders for other locations.");
+        if (dto.Items == null || dto.Items.Count == 0)
+            throw new InvalidOperationException("Order must have at least one item.");
+
+        var customer = RequireSeniorPwdCustomer(new CreateOrderDto
+        {
+            SeniorPwdId = dto.SeniorPwdId,
+            SeniorPwdType = dto.SeniorPwdType,
+            SeniorPwdName = "quote",
+        });
+        var setting = await _seniorPwd.LoadAsync() ?? throw new SeniorPwdRuleUnavailableException();
+        var lines = await PriceCartAsync(dto.Items);
+        return await _seniorPwd.QuoteAsync(SeniorPwdDiscountService.RuleOf(setting), SeniorPwdDiscountService.ToDto(setting),
+            customer.IdKey, lines, dto.SeniorPwdVariationId, DateTime.UtcNow);
+    }
+
+    private sealed record SeniorPwdCustomer(string Type, string IdKey);
+
+    /// <summary>The cashier checks the physical ID; the API needs its type, number and the holder's name.</summary>
+    private static SeniorPwdCustomer RequireSeniorPwdCustomer(CreateOrderDto dto)
+    {
+        var type = SeniorPwdIds.NormalizeType(dto.SeniorPwdType)
+            ?? throw new InvalidOperationException("Choose whether the customer's ID is a Senior Citizen ID or a PWD ID.");
+        var idNumber = dto.SeniorPwdId?.Trim();
+        if (string.IsNullOrEmpty(idNumber))
+            throw new InvalidOperationException("Enter the Senior Citizen or PWD ID number.");
+        if (idNumber.Length > 30)
+            throw new InvalidOperationException("The ID number must not exceed 30 characters.");
+        var key = SeniorPwdIds.Key(idNumber);
+        if (key.Length < 4)
+            throw new InvalidOperationException("Enter the full ID number as printed on the card.");
+        if (string.IsNullOrWhiteSpace(dto.SeniorPwdName))
+            throw new InvalidOperationException("Enter the name on the Senior Citizen or PWD ID.");
+        return new SeniorPwdCustomer(type, key);
+    }
+
+    private async Task<List<SeniorPwdLine>> PriceCartAsync(IEnumerable<CartItemDto> items)
+    {
+        var lines = new List<SeniorPwdLine>();
+        foreach (var cartItem in items)
+        {
+            if (cartItem.Quantity <= 0)
+                throw new InvalidOperationException("Each item needs a quantity of at least 1.");
+            var activePrice = await _db.ProductPrices
+                .AsNoTracking()
+                .Where(pp => pp.VariationId == cartItem.VariationId && pp.IsActive && pp.Price > 0)
+                .FirstOrDefaultAsync();
+
+            if (activePrice == null)
+                throw new InvalidOperationException(
+                    $"No active price found for variation ID {cartItem.VariationId}");
+
+            lines.Add(new SeniorPwdLine(cartItem.VariationId, cartItem.Quantity, activePrice.Price));
+        }
+        return lines;
+    }
+
+    private async Task<OrderResponseDto?> ExistingSaleAsync(string clientRequestId, int? locationId)
+    {
+        var id = await _db.Orders.AsNoTracking()
+            .Where(o => o.ClientRequestId == clientRequestId && o.LocationId == locationId)
+            .Select(o => (int?)o.OrderId)
+            .FirstOrDefaultAsync();
+        return id.HasValue ? await BuildOrderResponse(id.Value) : null;
     }
 
     // ────────────────────────────────────────────────────
@@ -676,12 +796,14 @@ public class OrderEntryService : IOrderEntryService
         var branch = OrderAudit.AtBranch(await LocationNameAsync(order.LocationId), order.LocationId);
         var kind = order.OrderType == "Institutional" ? "institutional" : "walk-in";
         var paid = downpayment ? " with a GCash downpayment" : string.Empty;
+        // Amount only: ID numbers never go into audit events (issue #17).
+        var seniorPwd = order.SeniorPwdDiscountAmount is { } off ? $" with a ₱{off:N2} Senior/PWD discount" : string.Empty;
         await _auditLogService.RecordAsync(new AuditEvent
         {
             Module = PosModules.SalesProcessing,
             Action = AuditActions.Created,
             Target = target,
-            Describe = who => $"{who} created {kind} {target.DisplayName}{branch}{paid} ({order.OrderStatus}).",
+            Describe = who => $"{who} created {kind} {target.DisplayName}{branch}{paid}{seniorPwd} ({order.OrderStatus}).",
             OccurredAt = order.CreatedAt,
             OperationId = $"order-created:{order.OrderId}",
             Metadata = new Dictionary<string, object?>
@@ -692,6 +814,7 @@ public class OrderEntryService : IOrderEntryService
                 ["new_status"] = order.OrderStatus,
                 ["payment_status"] = order.PaymentStatus,
                 ["downpayment"] = downpayment ? true : null,
+                ["discount_amount"] = order.SeniorPwdDiscountAmount,
             },
         });
     }
@@ -738,6 +861,8 @@ public class OrderEntryService : IOrderEntryService
     public async Task<OrderResponseDto> CreateEcommerceOrderAsync(CreateEcommerceOrderDto dto)
     {
         var now = DateTime.UtcNow;
+        if (dto.ApplyPwdDiscount)
+            throw new InvalidOperationException("The Senior/PWD discount is given on in-store orders only.");
 
         foreach (var cartItem in dto.Items)
         {
@@ -794,10 +919,9 @@ public class OrderEntryService : IOrderEntryService
             if (activePrice == null)
                 throw new InvalidOperationException($"No active price found for variation ID {cartItem.VariationId}");
 
-            var basePrice = cartItem.Price ?? activePrice.Price;
-            var finalPrice = dto.ApplyPwdDiscount
-                ? Math.Round((basePrice / 1.12m) * 0.80m, 2)
-                : basePrice;
+            // Senior/PWD is an in-store benefit (issue #17); the storefront prices its own and
+            // the controller refuses the flag here.
+            var finalPrice = cartItem.Price ?? activePrice.Price;
 
             var subtotal = finalPrice * cartItem.Quantity;
             totalAmount += subtotal;
@@ -920,8 +1044,12 @@ public class OrderEntryService : IOrderEntryService
                 VariationName = oi.ProductVariation?.VariationName ?? string.Empty,
                 Quantity      = oi.Quantity,
                 UnitPrice     = oi.UnitPrice,
-                Subtotal      = oi.Subtotal
+                Subtotal      = oi.Subtotal,
+                SeniorPwdDiscount = oi.SeniorPwdDiscount
             }).ToList(),
+            SeniorPwdType = order.SeniorPwdType,
+            SeniorPwdIdMasked = SeniorPwdIds.Masked(order.SeniorPwdId),
+            SeniorPwdDiscount = SeniorPwdDiscountService.Snapshot(order),
             Payments = order.Payments.Select(p => new PaymentResponseDto
             {
                 PaymentId              = p.PaymentId,
