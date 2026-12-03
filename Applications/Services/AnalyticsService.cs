@@ -19,155 +19,16 @@ public class AnalyticsService : IAnalyticsService
     }
 
     // ────────────────────────────────────────────────────
-    // POS-021: Revenue aggregated by Day / Week / Month
-    // Only "Completed" orders are counted.
-    // ────────────────────────────────────────────────────
-
-    public async Task<List<RevenueSummaryDto>> GetRevenueSummaryAsync(AnalyticsFilterDto filter)
-    {
-        var query = _db.Orders
-            .AsNoTracking()
-            .Where(o => o.OrderStatus == "Completed" || o.OrderStatus == "Refund Requested")
-            .AsQueryable();
-
-        query = ApplyCommonFilters(query, filter);
-
-        var orders = await query
-            .Include(o => o.OrderItems)
-            .ToListAsync();
-
-        var groupBy = filter.GroupBy?.ToLower() ?? "day";
-
-        // Group by the Philippine calendar (UTC+8), not UTC, so an evening sale lands on its own day.
-        var grouped = orders
-            .GroupBy(o =>
-            {
-                var local = ToManila(o.CreatedAt);
-                return groupBy switch
-                {
-                    "week"  => $"{System.Globalization.ISOWeek.GetYear(local)}-W{System.Globalization.ISOWeek.GetWeekOfYear(local):D2}",
-                    "month" => local.ToString("yyyy-MM"),
-                    _       => local.ToString("yyyy-MM-dd")   // default: day
-                };
-            })
-            .OrderBy(g => g.Key)
-            .Select(g => new RevenueSummaryDto
-            {
-                Period         = g.Key,
-                TotalRevenue   = g.Sum(o => o.TotalAmount),
-                TotalOrders    = g.Count(),
-                TotalUnitsSold = g.SelectMany(o => o.OrderItems).Sum(i => i.Quantity)
-            })
-            .ToList();
-
-        return grouped;
-    }
-
-    // ────────────────────────────────────────────────────
-    // POS-022: Sales breakdown by location
-    // ────────────────────────────────────────────────────
-
-    public async Task<List<SalesBreakdownDto>> GetSalesByLocationAsync(AnalyticsFilterDto filter)
-    {
-        var query = _db.Orders
-            .AsNoTracking()
-            .Where(o => o.OrderStatus == "Completed" || o.OrderStatus == "Refund Requested")
-            .AsQueryable();
-
-        query = ApplyCommonFilters(query, filter);
-
-        var orders = await query
-            .Include(o => o.Location)
-            .Include(o => o.OrderItems)
-            .ToListAsync();
-
-        return orders
-            .GroupBy(o => o.Location == null ? "Unknown"
-                : o.Location.LocationType == "Commissary" ? $"{o.Location.LocationName} (online orders)"
-                : o.Location.LocationName)
-            .OrderByDescending(g => g.Sum(o => o.TotalAmount))
-            .Select(g => new SalesBreakdownDto
-            {
-                Label          = g.Key,
-                TotalRevenue   = g.Sum(o => o.TotalAmount),
-                TotalOrders    = g.Count(),
-                TotalUnitsSold = g.SelectMany(o => o.OrderItems).Sum(i => i.Quantity)
-            })
-            .ToList();
-    }
-
-    // ────────────────────────────────────────────────────
-    // POS-022: Sales breakdown by product variation
-    // ────────────────────────────────────────────────────
-
-    public async Task<List<SalesBreakdownDto>> GetSalesByVariationAsync(AnalyticsFilterDto filter)
-    {
-        var query = _db.Orders
-            .AsNoTracking()
-            .Where(o => o.OrderStatus == "Completed" || o.OrderStatus == "Refund Requested")
-            .AsQueryable();
-
-        query = ApplyCommonFilters(query, filter);
-
-        var orders = await query
-            .Include(o => o.OrderItems)
-                .ThenInclude(oi => oi.ProductVariation)
-                    .ThenInclude(v => v!.Product)
-            .ToListAsync();
-
-        return orders
-            .SelectMany(o => o.OrderItems)
-            .GroupBy(oi => $"{oi.ProductVariation?.Product?.ProductName ?? "Unknown"} — {oi.ProductVariation?.VariationName ?? "Unknown"}")
-            .OrderByDescending(g => g.Sum(oi => oi.Subtotal))
-            .Select(g => new SalesBreakdownDto
-            {
-                Label          = g.Key,
-                TotalRevenue   = g.Sum(oi => oi.Subtotal),
-                TotalOrders    = g.Select(oi => oi.OrderId).Distinct().Count(),
-                TotalUnitsSold = g.Sum(oi => oi.Quantity)
-            })
-            .ToList();
-    }
-
-    // ────────────────────────────────────────────────────
-    // POS-022: Sales breakdown by order channel (Type + Source)
-    // ────────────────────────────────────────────────────
-
-    public async Task<List<SalesBreakdownDto>> GetSalesByChannelAsync(AnalyticsFilterDto filter)
-    {
-        var query = _db.Orders
-            .AsNoTracking()
-            .Where(o => o.OrderStatus == "Completed" || o.OrderStatus == "Refund Requested")
-            .AsQueryable();
-
-        query = ApplyCommonFilters(query, filter);
-
-        var orders = await query
-            .Include(o => o.OrderItems)
-            .ToListAsync();
-
-        return orders
-            .GroupBy(o => $"{o.OrderType} ({o.OrderSource})")
-            .OrderByDescending(g => g.Sum(o => o.TotalAmount))
-            .Select(g => new SalesBreakdownDto
-            {
-                Label          = g.Key,
-                TotalRevenue   = g.Sum(o => o.TotalAmount),
-                TotalOrders    = g.Count(),
-                TotalUnitsSold = g.SelectMany(o => o.OrderItems).Sum(i => i.Quantity)
-            })
-            .ToList();
-    }
-
-    // ────────────────────────────────────────────────────
-    // Company sales report
-    // • A sale is recognised on the day the order was placed.
-    // • A return is recognised on the day the refund was APPROVED: that is when the refund is
-    //   certain (a manager can still reject a request). A refund of a sale from an earlier
-    //   period lowers the period it was approved in, and is shown as such.
-    // • Requests still waiting for a decision are disclosed (pending refunds), never deducted
-    //   (PAS 37: an obligation whose outcome is uncertain is disclosed, not recognised).
-    // • A rejected request never touches sales. Reported periods therefore never change.
+    // Company sales report: gross sales − sales discounts − sales returns = net sales.
+    // • A sale is recognised when it was completed (the goods handed over or delivered),
+    //   not when the order was placed.
+    // • A return is recognised on the day the refund was approved. A refund of a sale from an
+    //   earlier period lowers the period it was approved in, and is shown as such.
+    // • Company policy: a refund request reduces sales only once approved. Requests still
+    //   waiting for a decision are shown as a note (pending refunds) and never deducted;
+    //   a rejected request never touches sales.
+    // • A downpayment kept on a cancelled order is other income, below net sales.
+    // • Stock losses are a separate disclosure at selling price, never deducted from sales.
     // ────────────────────────────────────────────────────
 
     // A sale stays a sale once refunded; the refund is reported as a return.
@@ -201,13 +62,20 @@ public class AnalyticsService : IAnalyticsService
         int? LocationId = null,
         // Returns only: when the refunded sale was made (to spot refunds of earlier periods' sales).
         DateTime? SaleAt = null,
-        // Misc. sales: a cancelled order's forfeited (non-refundable) downpayment.
-        decimal MiscSales = 0,
+        // Other income: a cancelled order's forfeited (non-refundable) downpayment.
+        decimal OtherIncome = 0,
         // System losses only: where the loss came from (see LossSources).
         string? LossSource = null)
     {
         public bool IsLoss => LossKey != null;
-        public bool IsMisc => MiscSales != 0;
+        public bool IsOtherIncome => OtherIncome != 0;
+    }
+
+    // When an order's sale is recognised (see SaleTimes).
+    private sealed class SaleTime
+    {
+        public int OrderId { get; init; }
+        public DateTime At { get; init; }
     }
 
     // Where a system loss came from, in the order the report lists them.
@@ -238,19 +106,15 @@ public class AnalyticsService : IAnalyticsService
 
         if (filter.DateFrom.HasValue)
         {
+            report.Current.ReturnsOfEarlierSales = ReturnsOfEarlierSales(facts, filter.DateFrom.Value);
+
             // The previous period has the same length and ends just before this one starts.
             var length = (filter.DateTo ?? DateTime.UtcNow) - filter.DateFrom.Value;
             report.PreviousTo = filter.DateFrom.Value.AddMilliseconds(-1);
             report.PreviousFrom = report.PreviousTo.Value - length;
-            report.Previous = Totals(await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo));
-        }
-
-        if (filter.DateFrom.HasValue)
-        {
-            report.Current.ReturnsOfEarlierSales = ReturnsOfEarlierSales(facts, filter.DateFrom.Value);
-            if (report.Previous != null && report.PreviousFrom.HasValue)
-                report.Previous.ReturnsOfEarlierSales = ReturnsOfEarlierSales(
-                    await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo), report.PreviousFrom.Value);
+            var previousFacts = await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo);
+            report.Previous = Totals(previousFacts);
+            report.Previous.ReturnsOfEarlierSales = ReturnsOfEarlierSales(previousFacts, report.PreviousFrom.Value);
         }
 
         var requests = await LoadPendingLinesAsync(filter.LocationId, filter.DateTo ?? report.GeneratedAt);
@@ -280,40 +144,7 @@ public class AnalyticsService : IAnalyticsService
             .ThenBy(l => l.Label)
             .ToList();
 
-        // Products only: a forfeited downpayment is a misc. sale, not a product sold.
-        report.ByProduct = facts
-            .Where(f => !f.IsMisc)
-            .GroupBy(f => f.VariationId)
-            .Select(g =>
-            {
-                var first = g.First();
-                var gross = g.Sum(f => f.Gross);
-                var discounts = g.Sum(f => f.Discount);
-                var returns = g.Sum(f => f.Returns);
-                var units = g.Sum(f => f.Units);
-                return new SalesReportProductDto
-                {
-                    Sku = first.Sku,
-                    ProductName = first.ProductName,
-                    VariationName = first.VariationName,
-                    UnitsSold = units,
-                    UnitsReturned = g.Sum(f => f.UnitsReturned),
-                    GrossSales = gross,
-                    Discounts = discounts,
-                    Returns = returns,
-                    NetSales = gross - discounts - returns,
-                    UnitsLost = g.Sum(f => f.UnitsLost),
-                    SystemLosses = g.Sum(f => f.LossValue),
-                    AverageUnitPrice = units > 0 ? Math.Round((gross - discounts) / units, 2) : 0,
-                    // Sales mix: share of gross sales, which can't go negative or past 100%
-                    // when a refund of an older sale lands in this period.
-                    Share = SharePercent(gross, report.Current.GrossSales),
-                };
-            })
-            .OrderByDescending(p => p.NetSales)
-            .ThenByDescending(p => p.SystemLosses)
-            .ThenBy(p => p.ProductName)
-            .ToList();
+        report.ByProduct = Products(facts, report.Current.GrossSales);
 
         // Trend: every day (or month) of the period, including ones with no sales.
         var trendTo = filter.DateTo ?? DateTime.UtcNow;
@@ -342,11 +173,15 @@ public class AnalyticsService : IAnalyticsService
     {
         var scoped = ScopeToLocations(_db.Orders.AsNoTracking(), locationId);
 
-        var salesQuery = scoped.Where(o => SaleStatuses.Contains(o.OrderStatus));
-        if (from.HasValue) salesQuery = salesQuery.Where(o => o.CreatedAt >= from.Value);
-        if (to.HasValue) salesQuery = salesQuery.Where(o => o.CreatedAt <= to.Value);
+        // A sale counts in the period it was completed in.
+        var saleTimeQuery = SaleTimes(scoped.Where(o => SaleStatuses.Contains(o.OrderStatus)));
+        if (from.HasValue) saleTimeQuery = saleTimeQuery.Where(t => t.At >= from.Value);
+        if (to.HasValue) saleTimeQuery = saleTimeQuery.Where(t => t.At <= to.Value);
+        var saleTimes = await saleTimeQuery.ToDictionaryAsync(t => t.OrderId, t => t.At);
+        var saleIds = saleTimes.Keys.ToList();
 
-        var sales = await salesQuery
+        var sales = await _db.Orders.AsNoTracking()
+            .Where(o => saleIds.Contains(o.OrderId))
             .Include(o => o.Location)
             .Include(o => o.OrderItems)
                 .ThenInclude(i => i.ProductVariation)
@@ -366,6 +201,9 @@ public class AnalyticsService : IAnalyticsService
                 .ThenInclude(i => i.ProductVariation)
                     .ThenInclude(v => v!.Product)
             .ToListAsync();
+        var refundedIds = orderRefunds.Select(o => o.OrderId).ToList();
+        var refundedSaleTimes = await SaleTimes(_db.Orders.AsNoTracking().Where(o => refundedIds.Contains(o.OrderId)))
+            .ToDictionaryAsync(t => t.OrderId, t => t.At);
 
         // Approved refund requests: a return on the day the refund was approved.
         var refundLines =
@@ -379,7 +217,8 @@ public class AnalyticsService : IAnalyticsService
                 refund.CreatedAt,
                 // Older approvals without a decision time use their approval time.
                 At = refund.DecidedAt ?? refund.ApprovedAt ?? refund.UpdatedAt,
-                SaleAt = order.CreatedAt,
+                // When the refunded sale was recognised (as in SaleTimes).
+                SaleAt = order.StatusHistory.Where(h => h.NewStatus == "Completed").Min(h => (DateTime?)h.CreatedAt) ?? order.CreatedAt,
                 refund.QuantityToReturn,
                 refund.RefundAmount,
                 order.OrderType,
@@ -397,8 +236,8 @@ public class AnalyticsService : IAnalyticsService
         var itemRefunds = await refundLines.ToListAsync();
 
         // Cancelled institutional orders whose GCash downpayment was kept (non-refundable).
-        // No goods were sold (stock went back), so they count as revenue on the day of
-        // cancellation, under one "Forfeited downpayment" line instead of a product.
+        // No goods were sold (stock went back), so the amount is other income on the day of
+        // cancellation: never gross sales, net sales, a transaction or a product.
         var forfeitQuery = scoped.Where(o => o.OrderStatus == "Cancelled"
             && o.PaymentStatus == "Forfeited"
             && o.ApprovedAt.HasValue);
@@ -566,9 +405,9 @@ public class AnalyticsService : IAnalyticsService
             facts.Add(new SalesFact(
                 forfeit.At, BranchLabel(forfeit.Location), ChannelLabel(forfeit.OrderSource, forfeit.OrderType),
                 PaymentLabel(forfeit.PaymentMethod), 0, string.Empty, "Forfeited downpayment", "Cancelled order",
-                forfeit.OrderId, null, 0, 0, 0, 0, 0,
+                null, null, 0, 0, 0, 0, 0,
                 LocationId: forfeit.Location?.LocationId,
-                MiscSales: forfeit.Kept));
+                OtherIncome: forfeit.Kept));
         }
 
         foreach (var order in sales)
@@ -584,7 +423,7 @@ public class AnalyticsService : IAnalyticsService
                     ? Math.Round(item.UnitPrice * 1.12m / 0.80m, 2) * item.Quantity
                     : item.Subtotal + (item.SeniorPwdDiscount ?? 0m);
                 facts.Add(new SalesFact(
-                    order.CreatedAt, BranchLabel(order.Location), ChannelLabel(order.OrderSource, order.OrderType),
+                    saleTimes[order.OrderId], BranchLabel(order.Location), ChannelLabel(order.OrderSource, order.OrderType),
                     PaymentLabel(order.PaymentMethod), item.VariationId,
                     item.ProductVariation?.Sku ?? string.Empty,
                     item.ProductVariation?.Product?.ProductName ?? "Unknown",
@@ -606,7 +445,7 @@ public class AnalyticsService : IAnalyticsService
                     item.ProductVariation?.VariationName ?? "Unknown",
                     null, $"order-{order.OrderId}", 0, item.Quantity, 0, 0, item.Subtotal,
                     LocationId: order.LocationId,
-                    SaleAt: order.CreatedAt));
+                    SaleAt: refundedSaleTimes.GetValueOrDefault(order.OrderId, order.CreatedAt)));
             }
         }
 
@@ -692,31 +531,34 @@ public class AnalyticsService : IAnalyticsService
         };
     }
 
-    // Net sales and refund requests still pending, per branch, for the owner's dashboard.
-    // Same rules as the Sales Report, so the two always agree.
-    public async Task<NetSalesSummaryDto> GetNetSalesSummaryAsync(DateTime from, DateTime to, int? locationId)
+    // Everything the owner's dashboard shows about sales, on the Sales Report's rules,
+    // so the two always agree.
+    public async Task<NetSalesSummaryDto> GetNetSalesSummaryAsync(DateTime from, DateTime to, int? locationId, int topProducts = 5)
     {
-        var facts = (await LoadSalesFactsAsync(locationId, from, to)).Where(f => !f.IsLoss).ToList();
+        var facts = await LoadSalesFactsAsync(locationId, from, to);
+        var saleFacts = facts.Where(f => !f.IsLoss).ToList();
         var requests = await LoadPendingLinesAsync(locationId, to);
         var pending = requests.Where(l => l.RequestedAt <= to && (l.DecidedAt == null || l.DecidedAt > to)).ToList();
 
-        static decimal Net(IEnumerable<SalesFact> f) =>
-            f.Sum(x => x.Gross - x.Discount - x.Returns + x.MiscSales);
-
-        return new NetSalesSummaryDto
-        {
-            NetSales = Net(facts),
-            RefundsPending = pending.Sum(l => l.Amount),
-            RefundsPendingCount = pending.Select(l => (l.OrderId, l.RequestedAt)).Distinct().Count(),
-            NetSalesByLocation = facts
-                .Where(f => f.LocationId.HasValue)
-                .GroupBy(f => f.LocationId!.Value)
-                .ToDictionary(g => g.Key, g => Net(g)),
-            RefundsPendingByLocation = pending
-                .Where(l => l.LocationId.HasValue)
-                .GroupBy(l => l.LocationId!.Value)
-                .ToDictionary(g => g.Key, g => g.Sum(l => l.Amount)),
-        };
+        var summary = Fill(new NetSalesSummaryDto(), facts);
+        summary.RefundsPending = pending.Sum(l => l.Amount);
+        summary.RefundsPendingCount = pending.Select(l => (l.OrderId, l.RequestedAt)).Distinct().Count();
+        summary.ByLocation = facts
+            .Where(f => f.LocationId.HasValue)
+            .GroupBy(f => f.LocationId!.Value)
+            .ToDictionary(g => g.Key, g => Fill(new SalesReportTotalsDto(), g.ToList()));
+        summary.ByChannel = saleFacts
+            .GroupBy(f => f.Channel)
+            .ToDictionary(g => g.Key, g => Fill(new SalesReportTotalsDto(), g.ToList()));
+        summary.RefundsPendingByLocation = pending
+            .Where(l => l.LocationId.HasValue)
+            .GroupBy(l => l.LocationId!.Value)
+            .ToDictionary(g => g.Key, g => g.Sum(l => l.Amount));
+        summary.TopProducts = Products(saleFacts, summary.GrossSales)
+            .Where(p => p.UnitsSold > 0)
+            .Take(topProducts)
+            .ToList();
+        return summary;
     }
 
     private static SalesReportTotalsDto Totals(IEnumerable<SalesFact> facts) => Fill(new SalesReportTotalsDto(), facts.ToList());
@@ -726,20 +568,67 @@ public class AnalyticsService : IAnalyticsService
         totals.GrossSales = facts.Sum(f => f.Gross);
         totals.Discounts = facts.Sum(f => f.Discount);
         totals.Returns = facts.Sum(f => f.Returns);
-        totals.MiscSales = facts.Sum(f => f.MiscSales);
-        totals.NetSales = totals.GrossSales - totals.Returns - totals.Discounts + totals.MiscSales;
+        totals.NetSales = totals.GrossSales - totals.Discounts - totals.Returns;
+        totals.OtherIncome = facts.Sum(f => f.OtherIncome);
+        totals.NetSalesAndOtherIncome = totals.NetSales + totals.OtherIncome;
         totals.Transactions = facts.Where(f => f.OrderId.HasValue).Select(f => f.OrderId).Distinct().Count();
         totals.UnitsSold = facts.Sum(f => f.Units);
         totals.RefundCount = facts.Where(f => f.RefundKey != null).Select(f => f.RefundKey).Distinct().Count();
+        // What a sale was worth when it was made: later returns and other income are left out.
         totals.AverageTransaction = totals.Transactions > 0
-            ? Math.Round((totals.GrossSales - totals.Discounts + totals.MiscSales) / totals.Transactions, 2)
+            ? Math.Round((totals.GrossSales - totals.Discounts) / totals.Transactions, 2)
             : 0;
         totals.SystemLosses = facts.Sum(f => f.LossValue);
         totals.UnitsLost = facts.Sum(f => f.UnitsLost);
         totals.LossCount = facts.Where(f => f.IsLoss).Select(f => f.LossKey).Distinct().Count();
-        totals.NetAfterLosses = totals.NetSales - totals.SystemLosses;
         return totals;
     }
+
+    // Per product variation, best net sales first. Other income is not a product.
+    private static List<SalesReportProductDto> Products(IEnumerable<SalesFact> facts, decimal grossTotal) =>
+        facts
+            .Where(f => !f.IsOtherIncome)
+            .GroupBy(f => f.VariationId)
+            .Select(g =>
+            {
+                var first = g.First();
+                var gross = g.Sum(f => f.Gross);
+                var discounts = g.Sum(f => f.Discount);
+                var returns = g.Sum(f => f.Returns);
+                var units = g.Sum(f => f.Units);
+                return new SalesReportProductDto
+                {
+                    Sku = first.Sku,
+                    ProductName = first.ProductName,
+                    VariationName = first.VariationName,
+                    UnitsSold = units,
+                    UnitsReturned = g.Sum(f => f.UnitsReturned),
+                    GrossSales = gross,
+                    Discounts = discounts,
+                    Returns = returns,
+                    NetSales = gross - discounts - returns,
+                    UnitsLost = g.Sum(f => f.UnitsLost),
+                    SystemLosses = g.Sum(f => f.LossValue),
+                    AverageUnitPrice = units > 0 ? Math.Round((gross - discounts) / units, 2) : 0,
+                    // Sales mix: share of gross sales, which can't go negative or past 100%
+                    // when a refund of an older sale lands in this period.
+                    Share = SharePercent(gross, grossTotal),
+                };
+            })
+            .OrderByDescending(p => p.NetSales)
+            .ThenByDescending(p => p.SystemLosses)
+            .ThenBy(p => p.ProductName)
+            .ToList();
+
+    // When each order's sale is recognised: the first time it became Completed (the goods handed
+    // over or delivered). Orders created already completed (walk-in checkout) have no history row,
+    // so their creation time. Not Order.ApprovedAt: approving a refund overwrites it.
+    private static IQueryable<SaleTime> SaleTimes(IQueryable<Domains.Entities.Order> orders) =>
+        orders.Select(o => new SaleTime
+        {
+            OrderId = o.OrderId,
+            At = o.StatusHistory.Where(h => h.NewStatus == "Completed").Min(h => (DateTime?)h.CreatedAt) ?? o.CreatedAt,
+        });
 
     private static List<SalesReportLineDto> Lines(List<SalesFact> facts, Func<SalesFact, string> key, decimal netTotal) =>
         facts
@@ -782,7 +671,7 @@ public class AnalyticsService : IAnalyticsService
 
     // POS channels are Store/Walk-in, Bazaar and Institutional; Online only appears for
     // older e-commerce orders, if any are in the period.
-    private static string ChannelLabel(string? orderSource, string? orderType) =>
+    internal static string ChannelLabel(string? orderSource, string? orderType) =>
         orderSource == "Ecommerce" || orderType == "Online" ? "Online"
         : orderType == "Institutional" ? "Institutional"
         : orderType == "Bazaar" ? "Bazaar"
@@ -849,27 +738,6 @@ public class AnalyticsService : IAnalyticsService
 
         if (locationId.HasValue)
             query = query.Where(a => a.LocationId == locationId.Value);
-
-        return query;
-    }
-
-    private IQueryable<Domains.Entities.Order> ApplyCommonFilters(
-        IQueryable<Domains.Entities.Order> query,
-        AnalyticsFilterDto filter)
-    {
-        query = ScopeToLocations(query, filter.LocationId);
-
-        if (filter.DateFrom.HasValue)
-            query = query.Where(o => o.CreatedAt >= filter.DateFrom.Value);
-
-        if (filter.DateTo.HasValue)
-            query = query.Where(o => o.CreatedAt <= filter.DateTo.Value);
-
-        if (!string.IsNullOrWhiteSpace(filter.OrderType))
-            query = query.Where(o => o.OrderType == filter.OrderType);
-
-        if (!string.IsNullOrWhiteSpace(filter.OrderSource))
-            query = query.Where(o => o.OrderSource == filter.OrderSource);
 
         return query;
     }
