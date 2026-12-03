@@ -9,7 +9,7 @@ namespace ApiPos.Tests;
 /// <summary>
 /// Refunds in the Sales Report: a return lands in the period it was approved; a request still
 /// waiting for a decision is disclosed as pending, never deducted; a rejection never touches sales.
-/// Also: misc. sales, the three sources of system losses, and statuses can't be set by hand.
+/// Also: other income (forfeited deposits), the three sources of system losses, and statuses can't be set by hand.
 /// </summary>
 public class AccrualRefundReportTests
 {
@@ -198,7 +198,7 @@ public class AccrualRefundReportTests
     }
 
     [Fact]
-    public async Task A_forfeited_downpayment_is_a_misc_sale_not_gross_sales_or_a_product()
+    public async Task A_forfeited_downpayment_is_other_income_not_a_sale_a_transaction_or_a_product()
     {
         using var pos = new PosHarness();
         Seed(pos);
@@ -214,8 +214,10 @@ public class AccrualRefundReportTests
         var nov = await Report(pos, NovStart, DecStart);
 
         Assert.Equal(310m, nov.Current.GrossSales);
-        Assert.Equal(500m, nov.Current.MiscSales);
-        Assert.Equal(810m, nov.Current.NetSales);
+        Assert.Equal(310m, nov.Current.NetSales);
+        Assert.Equal(500m, nov.Current.OtherIncome);
+        Assert.Equal(810m, nov.Current.NetSalesAndOtherIncome);
+        Assert.Equal((1, 310m), (nov.Current.Transactions, nov.Current.AverageTransaction));
         Assert.DoesNotContain(nov.ByProduct, p => p.ProductName == "Forfeited downpayment");
     }
 

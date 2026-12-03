@@ -200,7 +200,6 @@ public class CashAuditPriceHistoryStockLossTests
         Assert.Equal(450m, report.Current.NetSales);          // a write-off is not a sale or a return
         Assert.Equal(450m, report.Current.SystemLosses);       // 3 units × ₱150
         Assert.Equal((3, 2), (report.Current.UnitsLost, report.Current.LossCount));
-        Assert.Equal(0m, report.Current.NetAfterLosses);
         Assert.Equal(1, report.Current.Transactions);          // losses are not transactions
         Assert.Equal(3, report.Current.UnitsSold);
         Assert.Equal(450m, Assert.Single(report.ByBranch).SystemLosses);

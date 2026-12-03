@@ -1,12 +1,12 @@
 namespace Api.Contracts.Analytics;
 
 /// <summary>
-/// Company sales report for a period: a sales summary (gross → discounts → returns → net),
-/// the same figures for the previous period of equal length, and breakdowns by branch,
-/// channel, payment method, product and day.
-/// Sales are recognised on the day the order was placed; returns on the day the refund was approved.
+/// Company sales report for a period: gross sales − discounts − returns = net sales, then other
+/// income (forfeited deposits), the same figures for the previous period of equal length, and
+/// breakdowns by branch, channel, payment method, product and day.
+/// Sales are recognised when completed; returns on the day the refund was approved.
 /// Refund requests still waiting for a decision are disclosed (PendingRefunds), not deducted.
-/// Reported periods never change.
+/// Stock losses are disclosed at selling price and never deducted from sales.
 /// </summary>
 public class SalesReportDto
 {
@@ -40,32 +40,32 @@ public class SalesReportTotalsDto
 {
     /// <summary>Sales at list price, before discounts.</summary>
     public decimal GrossSales { get; set; }
-    /// <summary>Senior Citizen / PWD discounts (20% plus the 12% VAT exemption).</summary>
+    /// <summary>Sales discounts (Senior Citizen / PWD): gross sales less the amounts charged.</summary>
     public decimal Discounts { get; set; }
     /// <summary>Sales returns: refunds approved in the period.</summary>
     public decimal Returns { get; set; }
     /// <summary>Part of Returns that refunds sales made before the period started (summary totals only).</summary>
     public decimal ReturnsOfEarlierSales { get; set; }
-    /// <summary>Misc. sales: forfeited (non-refundable) downpayments on cancelled orders.</summary>
-    public decimal MiscSales { get; set; }
-    /// <summary>Gross sales − returns − discounts + misc. sales.</summary>
+    /// <summary>Gross sales − discounts − returns.</summary>
     public decimal NetSales { get; set; }
+    /// <summary>Other income: forfeited (non-refundable) downpayments on cancelled orders, on the cancellation date. Not a sale.</summary>
+    public decimal OtherIncome { get; set; }
+    /// <summary>Net sales + other income.</summary>
+    public decimal NetSalesAndOtherIncome { get; set; }
     public int Transactions { get; set; }
     public int UnitsSold { get; set; }
     /// <summary>Refunds approved in the period (one per request, however many items it covers).</summary>
     public int RefundCount { get; set; }
-    /// <summary>Amount charged per transaction (gross less discounts, over transactions).</summary>
+    /// <summary>Average sale value: gross sales less discounts, over transactions. Excludes other income and later returns.</summary>
     public decimal AverageTransaction { get; set; }
 
     /// <summary>
-    /// Sales value of stock written off as unsellable (system losses recorded by managers), at the
-    /// selling price when it was written off. Not a sale or a return, so net sales are unchanged.
+    /// Stock losses at selling price: written off by a manager, refunded as unsellable, or damaged
+    /// on delivery. A disclosure only: not a sale or a return, and never deducted from net sales.
     /// </summary>
     public decimal SystemLosses { get; set; }
     public int UnitsLost { get; set; }
     public int LossCount { get; set; }
-    /// <summary>Net sales less system losses.</summary>
-    public decimal NetAfterLosses { get; set; }
 }
 
 public class SalesReportLossLineDto
@@ -136,12 +136,16 @@ public class SalesReportOpenRefundDto
     public decimal Amount { get; set; }
 }
 
-/// <summary>Net sales and refund requests still pending for the owner's dashboard, on the Sales Report's rules.</summary>
-public class NetSalesSummaryDto
+/// <summary>The Sales Report's figures for the owner's dashboard, so the two always agree.</summary>
+public class NetSalesSummaryDto : SalesReportTotalsDto
 {
-    public decimal NetSales { get; set; }
     public decimal RefundsPending { get; set; }
     public int RefundsPendingCount { get; set; }
-    public Dictionary<int, decimal> NetSalesByLocation { get; set; } = new();
+    /// <summary>Totals per branch (location id).</summary>
+    public Dictionary<int, SalesReportTotalsDto> ByLocation { get; set; } = new();
+    /// <summary>Totals per sales channel (Store/Walk-in, Bazaar, Institutional, Online).</summary>
+    public Dictionary<string, SalesReportTotalsDto> ByChannel { get; set; } = new();
     public Dictionary<int, decimal> RefundsPendingByLocation { get; set; } = new();
+    /// <summary>Best-selling products by net sales.</summary>
+    public List<SalesReportProductDto> TopProducts { get; set; } = new();
 }

@@ -2,8 +2,9 @@ namespace Api.Contracts.Dashboard;
 
 /// <summary>
 /// Everything the owner's dashboard shows, in one response, in Philippine time.
-/// Sales is "money collected" (cash basis: payments received minus refunds paid out).
-/// NetSales and RefundsPending match the Sales Report (returns when approved; pending requests disclosed).
+/// Sales figures (net sales, other income, transactions, average sale value, units sold, stock
+/// losses, best sellers, per branch and channel) come from the Sales Report's rules, so the two agree.
+/// Collections is money received: successful payments minus approved refunds, never "sales".
 /// </summary>
 public class OwnerDashboardDto
 {
@@ -16,15 +17,26 @@ public class OwnerDashboardDto
     public int? LocationId { get; set; }
     public DateTime GeneratedAt { get; set; }
 
-    public DashboardKpiDto Sales { get; set; } = new();
-    /// <summary>Net sales on the Sales Report's rules (returns on the day they were approved).</summary>
+    /// <summary>Gross sales − discounts − returns, as in the Sales Report.</summary>
     public DashboardKpiDto NetSales { get; set; } = new();
-    /// <summary>Refund requests still waiting for a manager at the end of the period.</summary>
+    public decimal GrossSales { get; set; }
+    public decimal Discounts { get; set; }
+    public decimal Returns { get; set; }
+    /// <summary>Forfeited downpayments on cancelled orders: other income, not sales.</summary>
+    public DashboardKpiDto OtherIncome { get; set; } = new();
+    /// <summary>Successful payments (including downpayments) minus approved refunds, on payment and approval dates.</summary>
+    public DashboardKpiDto Collections { get; set; } = new();
+    /// <summary>Refund requests still waiting for a manager at the end of the period. Never deducted from sales.</summary>
     public DashboardRefundsPendingDto RefundsPending { get; set; } = new();
-    public DashboardKpiDto Orders { get; set; } = new();
-    public DashboardKpiDto AverageSale { get; set; } = new();
-    public DashboardKpiDto ItemsSold { get; set; } = new();
+    public DashboardKpiDto Transactions { get; set; } = new();
+    /// <summary>Gross sales less discounts, over transactions.</summary>
+    public DashboardKpiDto AverageSaleValue { get; set; } = new();
+    public DashboardKpiDto UnitsSold { get; set; } = new();
+    /// <summary>Stock losses at selling price: a disclosure, never deducted from net sales.</summary>
+    public DashboardKpiDto StockLosses { get; set; } = new();
+    public int UnitsLost { get; set; }
 
+    /// <summary>Collections over the period.</summary>
     public List<DashboardTrendPointDto> Trend { get; set; } = new();
     public List<DashboardBranchSalesDto> SalesByBranch { get; set; } = new();
     public List<DashboardTopProductDto> TopProducts { get; set; } = new();
@@ -48,8 +60,8 @@ public class DashboardRefundsPendingDto
 public class DashboardTrendPointDto
 {
     public string Label { get; set; } = string.Empty;    // "9 AM", "Oct 26" or "Oct", by granularity
-    public decimal Sales { get; set; }
-    public decimal PreviousSales { get; set; }
+    public decimal Collections { get; set; }
+    public decimal PreviousCollections { get; set; }
     public bool IsFuture { get; set; }                   // later today / later this period — not yet happened
 }
 
@@ -57,13 +69,14 @@ public class DashboardBranchSalesDto
 {
     public int LocationId { get; set; }
     public string Name { get; set; } = string.Empty;
-    /// <summary>Money collected (cash basis).</summary>
-    public decimal Sales { get; set; }
     /// <summary>Net sales, as in the Sales Report.</summary>
     public decimal NetSales { get; set; }
+    public decimal OtherIncome { get; set; }
+    /// <summary>Money collected (payments minus approved refunds).</summary>
+    public decimal Collections { get; set; }
     /// <summary>Refunds requested but not yet approved or rejected (not deducted from net sales).</summary>
     public decimal RefundsPending { get; set; }
-    public int Orders { get; set; }
+    public int Transactions { get; set; }
 }
 
 public class DashboardTopProductDto
@@ -71,14 +84,16 @@ public class DashboardTopProductDto
     public string ProductName { get; set; } = string.Empty;
     public string VariationName { get; set; } = string.Empty;
     public int UnitsSold { get; set; }
-    public decimal Sales { get; set; }
+    public decimal NetSales { get; set; }
 }
 
 public class DashboardChannelSalesDto
 {
-    public string Channel { get; set; } = string.Empty;  // Walk-in | Institutional | Online
-    public decimal Sales { get; set; }
-    public int Orders { get; set; }
+    public string Channel { get; set; } = string.Empty;  // Store/Walk-in | Bazaar | Institutional | Online
+    public decimal NetSales { get; set; }
+    public decimal OtherIncome { get; set; }
+    public decimal Collections { get; set; }
+    public int Transactions { get; set; }
 }
 
 public class DashboardBranchTodayDto
@@ -86,7 +101,8 @@ public class DashboardBranchTodayDto
     public int LocationId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string ShiftStatus { get; set; } = "Not opened"; // Not opened | Open | Closed
-    public decimal SalesToday { get; set; }
+    /// <summary>Money collected today so far.</summary>
+    public decimal CollectionsToday { get; set; }
     /// <summary>Counted minus expected cash across today's closed shifts; null until a shift is closed.</summary>
     public decimal? CashOverShort { get; set; }
 }
