@@ -62,16 +62,15 @@ public class KeepChangeAndComparisonTests
     }
 
     [Fact]
-    public async Task Keep_change_does_nothing_for_exact_cash_or_GCash()
+    public async Task Keep_change_does_nothing_for_exact_cash()
     {
         using var pos = new PosHarness();
         var register = Register(pos);
 
         var exact = await register.CreateOrderAsync(Sale(450m, keepChange: true));
-        var gcash = await register.CreateOrderAsync(Sale(500m, keepChange: true, method: "GCash"));
 
+        // GCash sales (which also need a reference and receipt) are covered in GcashPaymentEvidenceTests.
         Assert.Equal((0m, (decimal?)null), (exact.ChangeAmount, exact.KeptChange));
-        Assert.Null(gcash.KeptChange);
     }
 
     [Fact]

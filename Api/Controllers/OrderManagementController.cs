@@ -143,14 +143,14 @@ public class OrderManagementController : ControllerBase
     // 2. Browser PUTs the JPEG straight to the signed address (no credentials)
     // 3. POST .../proof-uploads/{kind}/confirm → ready reference, sent as proofReference with the save
 
-    // POST api-pos/order-management/orders/{orderId}/proof-uploads/{kind}   (kind: delivery | refund)
+    // POST api-pos/order-management/orders/{orderId}/proof-uploads/{kind}   (kind: delivery | refund | gcash-receipt)
     [HttpPost("orders/{orderId:int}/proof-uploads/{kind}")]
     [RateLimit(WindowSeconds = 10, MaxRequests = 5, Message = "Too many photo uploads. Wait a moment and try again.")]
     [ProducesResponseType(typeof(ProofUploadStartedDto), StatusCodes.Status201Created)]
     public Task<IActionResult> StartProofUpload(int orderId, string kind, [FromBody] ProofUploadRequestDto dto,
         [FromServices] Applications.ProofFiles.IProofUploadService uploads) =>
         ProofUploadAsync(async () => StatusCode(StatusCodes.Status201Created,
-            await uploads.StartAsync(orderId, kind, dto ?? new ProofUploadRequestDto(), HttpContext.RequestAborted)));
+            await uploads.StartAsync(orderId, kind, dto ?? new ProofUploadRequestDto(), HttpContext.RequestAborted, dto?.AttemptId)));
 
     // POST api-pos/order-management/orders/{orderId}/proof-uploads/{kind}/confirm
     [HttpPost("orders/{orderId:int}/proof-uploads/{kind}/confirm")]
@@ -158,7 +158,7 @@ public class OrderManagementController : ControllerBase
     [ProducesResponseType(typeof(ProofUploadReadyDto), StatusCodes.Status200OK)]
     public Task<IActionResult> ConfirmProofUpload(int orderId, string kind, [FromBody] ProofUploadConfirmDto dto,
         [FromServices] Applications.ProofFiles.IProofUploadService uploads) =>
-        ProofUploadAsync(async () => Ok(await uploads.ConfirmAsync(orderId, kind, dto?.PendingReference, HttpContext.RequestAborted)));
+        ProofUploadAsync(async () => Ok(await uploads.ConfirmAsync(orderId, kind, dto?.PendingReference, HttpContext.RequestAborted, dto?.AttemptId)));
 
     private async Task<IActionResult> ProofUploadAsync(Func<Task<IActionResult>> run)
     {
@@ -217,24 +217,40 @@ public class OrderManagementController : ControllerBase
     // ── Institutional GCash downpayment: confirm remaining balance ──
 
     // PUT api-pos/order-management/orders/{orderId}/complete-payment
+    // Body: { gcashReference, gcashReceiptReference, attemptId } (issue #28). A conflict names the input
+    // to fix ({ message, field }); the order and its balance are left untouched.
     [HttpPut("orders/{orderId:int}/complete-payment")]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> CompletePayment(int orderId, [FromQuery] int confirmedBy = 1)
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> CompletePayment(int orderId, [FromBody] CompletePaymentDto? dto, [FromQuery] int confirmedBy = 1)
     {
         if (PosRoleAuthorization.RequireCashierOrManager(HttpContext) is { } denied) return denied;
         try
         {
-            var order = await _orderManagementService.CompletePaymentAsync(orderId, confirmedBy);
+            var order = await _orderManagementService.CompletePaymentAsync(orderId, confirmedBy, dto);
             if (order == null) return NotFound($"Order with ID {orderId} not found.");
             return Ok(order);
+        }
+        catch (Applications.GcashPayments.GcashEvidenceException ex)
+        {
+            return StatusCode(ex.Status, new { message = ex.Message, field = ex.Field });
         }
         catch (InvalidOperationException ex)
         {
             return BadRequest(ex.Message);
         }
     }
+
+    // GET api-pos/order-management/orders/{orderId}/gcash-receipts/{evidenceId}
+    // Private receipt of one GCash transfer: a fresh five-minute signed address each call.
+    [HttpGet("orders/{orderId:int}/gcash-receipts/{evidenceId:int}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public Task<IActionResult> GetGcashReceipt(int orderId, int evidenceId) =>
+        ProofImageAsync(() => _orderManagementService.GetGcashReceiptImageAsync(orderId, evidenceId), "No GCash receipt for this payment.");
 
     // ── EC-012: Order tracking for progress bar ──
 

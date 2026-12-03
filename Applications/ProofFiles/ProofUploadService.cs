@@ -23,17 +23,20 @@ public sealed class ProofUploadException : Exception
 
 public interface IProofUploadService
 {
-    /// <summary>Step 1: a signed upload address and a pending reference for this order and purpose.</summary>
-    Task<ProofUploadStartedDto> StartAsync(int orderId, string kind, ProofUploadRequestDto request, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Step 1: a signed upload address and a pending reference for this order and purpose. A GCash
+    /// receipt also names its attempt; at checkout, before the sale exists, <paramref name="orderId"/> is 0.
+    /// </summary>
+    Task<ProofUploadStartedDto> StartAsync(int orderId, string kind, ProofUploadRequestDto request, CancellationToken cancellationToken = default, string? attemptId = null);
 
     /// <summary>Step 3: confirm with storage, validate the stored bytes and issue a ready reference.</summary>
-    Task<ProofUploadReadyDto> ConfirmAsync(int orderId, string kind, string? pendingReference, CancellationToken cancellationToken = default);
+    Task<ProofUploadReadyDto> ConfirmAsync(int orderId, string kind, string? pendingReference, CancellationToken cancellationToken = default, string? attemptId = null);
 
     /// <summary>
-    /// Step 4 (inside the business save): the ready reference this user issued for this order and
-    /// purpose, or an <see cref="InvalidOperationException"/> the order screen can show.
+    /// Step 4 (inside the business save): the ready reference this user issued for this order,
+    /// purpose and attempt, or an <see cref="InvalidOperationException"/> the order screen can show.
     /// </summary>
-    ProofReference OpenReadyReference(int orderId, string kind, string? proofReference);
+    ProofReference OpenReadyReference(int orderId, string kind, string? proofReference, string? attemptId = null);
 }
 
 /// <summary>
@@ -70,9 +73,9 @@ public sealed class ProofUploadService : IProofUploadService
         _codec = options.HasSigningSecret ? new ProofReferenceCodec(options.SigningSecret!) : null;
     }
 
-    public async Task<ProofUploadStartedDto> StartAsync(int orderId, string kind, ProofUploadRequestDto request, CancellationToken cancellationToken = default)
+    public async Task<ProofUploadStartedDto> StartAsync(int orderId, string kind, ProofUploadRequestDto request, CancellationToken cancellationToken = default, string? attemptId = null)
     {
-        var (codec, staffId) = await AuthorizeAsync(orderId, kind, cancellationToken);
+        var (codec, staffId) = await AuthorizeAsync(orderId, kind, attemptId, cancellationToken);
 
         var contentType = request?.ContentType?.Trim().ToLowerInvariant();
         if (contentType != FileStorageValues.Jpeg)
@@ -109,6 +112,7 @@ public sealed class ProofUploadService : IProofUploadService
             FileId = pending.Id,
             StaffId = staffId,
             OrderId = orderId,
+            AttemptId = AttemptOf(kind, attemptId),
             Kind = kind,
             Filename = filename,
             ContentType = FileStorageValues.Jpeg,
@@ -125,14 +129,14 @@ public sealed class ProofUploadService : IProofUploadService
         };
     }
 
-    public async Task<ProofUploadReadyDto> ConfirmAsync(int orderId, string kind, string? pendingReference, CancellationToken cancellationToken = default)
+    public async Task<ProofUploadReadyDto> ConfirmAsync(int orderId, string kind, string? pendingReference, CancellationToken cancellationToken = default, string? attemptId = null)
     {
-        var (codec, staffId) = await AuthorizeAsync(orderId, kind, cancellationToken);
+        var (codec, staffId) = await AuthorizeAsync(orderId, kind, attemptId, cancellationToken);
         var now = _clock.GetUtcNow();
 
         var upload = codec.Open(pendingReference);
         if (upload is null || upload.Phase != ProofReferencePhases.Pending || upload.StaffId != staffId ||
-            upload.OrderId != orderId || upload.Kind != kind || upload.IsExpired(now))
+            upload.OrderId != orderId || upload.Kind != kind || upload.AttemptId != AttemptOf(kind, attemptId) || upload.IsExpired(now))
             throw new ProofUploadException(StatusCodes.Status400BadRequest, Invalid);
 
         StoredFile confirmed;
@@ -206,7 +210,7 @@ public sealed class ProofUploadService : IProofUploadService
         };
     }
 
-    public ProofReference OpenReadyReference(int orderId, string kind, string? proofReference)
+    public ProofReference OpenReadyReference(int orderId, string kind, string? proofReference, string? attemptId = null)
     {
         if (_codec is null)
             throw new InvalidOperationException("Photo uploads are not available right now. Attach the photo again later.");
@@ -216,7 +220,7 @@ public sealed class ProofUploadService : IProofUploadService
         var now = _clock.GetUtcNow();
         var reference = _codec.Open(proofReference);
         if (reference is null || staffId is null || reference.Phase != ProofReferencePhases.Ready || reference.StaffId != staffId ||
-            reference.OrderId != orderId || reference.Kind != kind || reference.IsExpired(now) ||
+            reference.OrderId != orderId || reference.Kind != kind || reference.AttemptId != AttemptOf(kind, attemptId) || reference.IsExpired(now) ||
             reference.ContentType != FileStorageValues.Jpeg || reference.Size <= 0 || reference.Size > ProofStorageOptions.MaxJpegBytes ||
             reference.FileExpiresAt is not { } fileExpires ||
             DateTimeOffset.FromUnixTimeSeconds(fileExpires) <= now.Add(MinFileLifetimeAtSave))
@@ -225,7 +229,7 @@ public sealed class ProofUploadService : IProofUploadService
     }
 
     /// <summary>User, Order Management role for this purpose, the order and its branch, at every step.</summary>
-    private async Task<(ProofReferenceCodec Codec, string StaffId)> AuthorizeAsync(int orderId, string kind, CancellationToken cancellationToken)
+    private async Task<(ProofReferenceCodec Codec, string StaffId)> AuthorizeAsync(int orderId, string kind, string? attemptId, CancellationToken cancellationToken)
     {
         if (!ProofKinds.IsKnown(kind))
             throw new ProofUploadException(StatusCodes.Status404NotFound, "Unknown proof type.");
@@ -237,15 +241,32 @@ public sealed class ProofUploadService : IProofUploadService
 
         var allowed = kind == ProofKinds.Delivery ? PosRoleAuthorization.IsManager(user) : PosRoleAuthorization.IsCashierOrManager(user);
         if (!allowed)
-            throw new ProofUploadException(StatusCodes.Status403Forbidden, kind == ProofKinds.Delivery
-                ? "Only Order Managers and Admins can confirm deliveries."
-                : "Your POS role may not request refunds.");
+            throw new ProofUploadException(StatusCodes.Status403Forbidden, kind switch
+            {
+                ProofKinds.Delivery => "Only Order Managers and Admins can confirm deliveries.",
+                ProofKinds.GcashReceipt => "Your POS role may not confirm GCash payments.",
+                _ => "Your POS role may not request refunds.",
+            });
 
         if (_codec is null || !_options.HasGateway)
             throw new ProofUploadException(StatusCodes.Status503ServiceUnavailable, "Photo uploads are not configured.");
 
+        if (kind == ProofKinds.GcashReceipt)
+        {
+            // Every GCash receipt belongs to one payment attempt (the register's checkout request id,
+            // or the settlement dialog's id) and is only good for that attempt's save.
+            if (AttemptOf(kind, attemptId) is not { Length: > 0 and <= MaxAttemptIdLength })
+                throw new ProofUploadException(StatusCodes.Status400BadRequest, "The payment attempt is missing. Close the dialog and start again.");
+            // At checkout there is no order yet: the sale's own save checks branch and shift.
+            if (orderId == 0) return (_codec, staffId);
+        }
+        else if (orderId <= 0)
+        {
+            throw new ProofUploadException(StatusCodes.Status404NotFound, $"Order with ID {orderId} not found.");
+        }
+
         var order = await _db.Orders.AsNoTracking()
-            .Select(o => new { o.OrderId, o.LocationId, o.OrderSource, o.OrderType, o.OrderStatus })
+            .Select(o => new { o.OrderId, o.LocationId, o.OrderSource, o.OrderType, o.OrderStatus, o.PaymentStatus })
             .FirstOrDefaultAsync(o => o.OrderId == orderId, cancellationToken)
             ?? throw new ProofUploadException(StatusCodes.Status404NotFound, $"Order with ID {orderId} not found.");
 
@@ -265,6 +286,8 @@ public sealed class ProofUploadService : IProofUploadService
             throw new ProofUploadException(StatusCodes.Status409Conflict, "This order isn't waiting for a delivery confirmation.");
         if (kind == ProofKinds.Refund && order.OrderStatus == "Refund Requested")
             throw new ProofUploadException(StatusCodes.Status409Conflict, "This order already has a refund request waiting for a manager.");
+        if (kind == ProofKinds.GcashReceipt && order.PaymentStatus != "Partial")
+            throw new ProofUploadException(StatusCodes.Status409Conflict, "This order has no outstanding balance.");
 
         return (_codec, staffId);
     }
@@ -299,6 +322,12 @@ public sealed class ProofUploadService : IProofUploadService
         }
         throw new ProofUploadException(StatusCodes.Status422UnprocessableEntity, message);
     }
+
+    public const int MaxAttemptIdLength = 64;
+
+    /// <summary>The attempt a GCash receipt is bound to; other kinds carry none.</summary>
+    private static string? AttemptOf(string kind, string? attemptId) =>
+        kind == ProofKinds.GcashReceipt && !string.IsNullOrWhiteSpace(attemptId) ? attemptId.Trim() : null;
 
     /// <summary>JPEG start-of-image marker followed by another marker.</summary>
     internal static bool LooksLikeJpeg(ReadOnlySpan<byte> bytes) =>

@@ -5,6 +5,9 @@ using Api.Contracts.OrderEntry;
 using Api.Contracts.SeniorPwd;
 using Applications.SeniorPwd;
 using Api.Middlewares;
+using Api.Contracts.OrderManagement;
+using Applications.GcashPayments;
+using Applications.ProofFiles;
 
 namespace Api.Controllers;
 
@@ -61,9 +64,65 @@ public class OrderEntryController : ControllerBase
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message });
         }
+        catch (GcashEvidenceException ex)
+        {
+            return StatusCode(ex.Status, new { message = ex.Message, field = ex.Field });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(ex.Message);
+        }
+    }
+
+    // ── Issue #28: GCash wallet check — reference availability and receipt upload ──
+
+    // GET api-pos/order-entry/gcash-references/availability?reference=0012345678901
+    // Early feedback only: the save checks again, and the unique index decides concurrent saves.
+    [HttpGet("gcash-references/availability")]
+    [RateLimit(WindowSeconds = 10, MaxRequests = 20, Message = "Too many reference checks. Wait a moment and try again.")]
+    [ProducesResponseType(typeof(GcashReferenceAvailabilityDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> CheckGcashReference([FromQuery] string? reference, [FromServices] IGcashEvidenceService gcash)
+    {
+        if (PosRoleAuthorization.RequireCashierOrManager(HttpContext) is { } denied) return denied;
+        Response.Headers.CacheControl = "no-store";
+        var canonical = GcashReference.Normalize(reference);
+        if (GcashReference.Problem(canonical) is { } problem)
+            return BadRequest(new { message = problem, field = "reference" });
+        return Ok(new GcashReferenceAvailabilityDto
+        {
+            Reference = canonical!,
+            Available = await gcash.IsReferenceAvailableAsync(canonical!, HttpContext.RequestAborted),
+        });
+    }
+
+    // Checkout receipt, before the sale exists: bound to the register's clientRequestId (attemptId).
+    // 1. POST .../gcash-receipt-uploads          → signed upload address + pending reference
+    // 2. Browser PUTs the JPEG straight to the signed address
+    // 3. POST .../gcash-receipt-uploads/confirm  → ready reference, sent as gcashReceiptReference with the sale
+    [HttpPost("gcash-receipt-uploads")]
+    [RateLimit(WindowSeconds = 10, MaxRequests = 5, Message = "Too many photo uploads. Wait a moment and try again.")]
+    [ProducesResponseType(typeof(ProofUploadStartedDto), StatusCodes.Status201Created)]
+    public Task<IActionResult> StartGcashReceiptUpload([FromBody] ProofUploadRequestDto dto, [FromServices] IProofUploadService uploads) =>
+        ReceiptUploadAsync(async () => StatusCode(StatusCodes.Status201Created,
+            await uploads.StartAsync(0, ProofKinds.GcashReceipt, dto ?? new ProofUploadRequestDto(), HttpContext.RequestAborted, dto?.AttemptId)));
+
+    [HttpPost("gcash-receipt-uploads/confirm")]
+    [RateLimit(WindowSeconds = 10, MaxRequests = 5, Message = "Too many photo confirmations. Wait a moment and try again.")]
+    [ProducesResponseType(typeof(ProofUploadReadyDto), StatusCodes.Status200OK)]
+    public Task<IActionResult> ConfirmGcashReceiptUpload([FromBody] ProofUploadConfirmDto dto, [FromServices] IProofUploadService uploads) =>
+        ReceiptUploadAsync(async () => Ok(await uploads.ConfirmAsync(0, ProofKinds.GcashReceipt, dto?.PendingReference, HttpContext.RequestAborted, dto?.AttemptId)));
+
+    private async Task<IActionResult> ReceiptUploadAsync(Func<Task<IActionResult>> run)
+    {
+        Response.Headers.CacheControl = "no-store";
+        try
+        {
+            return await run();
+        }
+        catch (ProofUploadException ex)
+        {
+            return StatusCode(ex.Status, new { message = ex.Message, cleanupFailed = ex.CleanupFailed });
         }
     }
 
@@ -139,6 +198,10 @@ public class OrderEntryController : ControllerBase
         {
             var order = await _orderEntryService.CreateInstitutionalOrderAsync(dto);
             return CreatedAtAction(nameof(GetOrderById), new { orderId = order.OrderId }, order);
+        }
+        catch (GcashEvidenceException ex)
+        {
+            return StatusCode(ex.Status, new { message = ex.Message, field = ex.Field });
         }
         catch (InvalidOperationException ex)
         {

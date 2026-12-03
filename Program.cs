@@ -196,6 +196,7 @@ builder.Services.AddHttpClient(FileStorageClient.SignedReadClientName, client =>
 builder.Services.AddSingleton<Applications.ProofFiles.IFileStorage, FileStorageClient>();
 builder.Services.AddScoped<Applications.ProofFiles.IProofUploadService, Applications.ProofFiles.ProofUploadService>();
 builder.Services.AddScoped<Applications.ProofFiles.IProofFileFinalizer, Applications.ProofFiles.ProofFileFinalizer>();
+builder.Services.AddScoped<Applications.GcashPayments.IGcashEvidenceService, Applications.GcashPayments.GcashEvidenceService>();
 builder.Services.AddHostedService<Applications.ProofFiles.ProofFileFinalizerBackgroundService>();
 
 // Staff bell (refund/void requests and decisions, SCMS deliveries, low stock). Alerts are always

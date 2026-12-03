@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Api.Middlewares;
 using Applications.Audit;
 using Applications.SeniorPwd;
+using Applications.GcashPayments;
 using Api.Contracts.SeniorPwd;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -28,6 +29,7 @@ public class OrderEntryService : IOrderEntryService
 
     private readonly IPosStaffIdentity _staff;
     private readonly SeniorPwdDiscountService _seniorPwd;
+    private readonly IGcashEvidenceService? _gcash;
 
     public OrderEntryService(
         PosDbContext db,
@@ -36,9 +38,11 @@ public class OrderEntryService : IOrderEntryService
         IXenditService xenditService,
         IAuditLogService auditLogService,
         IPosStaffIdentity staff,
-        SeniorPwdDiscountService seniorPwd)
+        SeniorPwdDiscountService seniorPwd,
+        IGcashEvidenceService? gcash = null)
     {
         _db = db;
+        _gcash = gcash;
         _seniorPwd = seniorPwd;
         _staff = staff;
         _inventoryService = inventoryService;
@@ -142,6 +146,27 @@ public class OrderEntryService : IOrderEntryService
 
     private const decimal MaxCashTendered = 10_000_000m;
 
+    /// <summary>
+    /// Issue #28: a manual GCash sale needs the transfer's reference and its uploaded receipt, both
+    /// tied to this checkout attempt. Checked before anything is written.
+    /// </summary>
+    private async Task<GcashEvidenceInput> RequireGcashEvidenceAsync(string? clientRequestId, string? reference, string? receiptReference)
+    {
+        if (clientRequestId == null)
+            throw new GcashEvidenceException(StatusCodes.Status400BadRequest, "payment", "The checkout attempt is missing. Close checkout and open it again.");
+        if (_gcash == null)
+            throw new GcashEvidenceException(StatusCodes.Status503ServiceUnavailable, "receipt", "GCash receipts can't be saved right now. Take the payment in cash or try again later.");
+        return await _gcash.RequireAsync(0, reference, receiptReference, clientRequestId);
+    }
+
+    private static string? CleanClientRequestId(string? raw)
+    {
+        var id = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+        if (id?.Length > 64)
+            throw new InvalidOperationException("Client request id must not exceed 64 characters.");
+        return id;
+    }
+
     public async Task<OrderResponseDto> CreateOrderAsync(CreateOrderDto dto)
     {
         var now = DateTime.UtcNow;
@@ -155,11 +180,14 @@ public class OrderEntryService : IOrderEntryService
 
         // A retried submit (same register request id) returns the sale already made, so a lost
         // response never charges the customer or their Senior/PWD allowance twice.
-        var clientRequestId = string.IsNullOrWhiteSpace(dto.ClientRequestId) ? null : dto.ClientRequestId.Trim();
-        if (clientRequestId?.Length > 64)
-            throw new InvalidOperationException("Client request id must not exceed 64 characters.");
+        var clientRequestId = CleanClientRequestId(dto.ClientRequestId);
         if (clientRequestId != null && await ExistingSaleAsync(clientRequestId, dto.LocationId) is { } repeated)
             return repeated;
+
+        // In-store GCash is paid to the company wallet and checked by the cashier before
+        // confirming, like cash, so the sale completes immediately; no Xendit invoice is created.
+        var isGcash = string.Equals(dto.PaymentMethod, "GCash", StringComparison.OrdinalIgnoreCase);
+        var gcash = isGcash ? await RequireGcashEvidenceAsync(clientRequestId, dto.GcashReference, dto.GcashReceiptReference) : null;
 
         await EnsureShiftIsOpenAsync(dto.LocationId, now);
 
@@ -183,10 +211,6 @@ public class OrderEntryService : IOrderEntryService
 
         // Generate order number: ORD-YYYYMMDD-####
         var orderNumber = await GenerateOrderNumberAsync(now);
-
-        // In-store GCash is paid to the company wallet and checked by the cashier before
-        // confirming, like cash, so the sale completes immediately; no Xendit invoice is created.
-        var isGcash = string.Equals(dto.PaymentMethod, "GCash", StringComparison.OrdinalIgnoreCase);
 
         // Shelf prices for the cart (price snapshot, POS-004). Client-sent prices are ignored.
         var lines = await PriceCartAsync(dto.Items);
@@ -275,6 +299,7 @@ public class OrderEntryService : IOrderEntryService
             order.SeniorPwdReductionReason = quote.ReductionReason;
         }
 
+        ProofFileTask? receiptTask = null;
         try
         {
             await InsertOrderWithUniqueNumberAsync(order, now);
@@ -299,14 +324,18 @@ public class OrderEntryService : IOrderEntryService
             }).ToList();
 
             await _db.OrderItems.AddRangeAsync(orderItems);
-            await _db.Payments.AddAsync(new Payment
+            var payment = new Payment
             {
                 OrderId = order.OrderId,
                 AmountPaid = order.TotalAmount,
                 PaymentChannel = dto.PaymentMethod,
                 PaymentStatus = "Success",
                 PaidAt = now
-            });
+            };
+            await _db.Payments.AddAsync(payment);
+            // The reference, the receipt and the sale are committed together, or not at all.
+            if (gcash != null)
+                receiptTask = await _gcash!.AddAsync(order, payment, GcashPaymentStages.Full, gcash, now);
             await _db.SaveChangesAsync();
             if (tx != null) await tx.CommitAsync();
 
@@ -337,6 +366,17 @@ public class OrderEntryService : IOrderEntryService
             return await ExistingSaleAsync(clientRequestId, dto.LocationId)
                 ?? throw new InvalidOperationException("This sale is already being saved. Check Order Management before trying again.");
         }
+        catch (DbUpdateException ex) when (_gcash?.Explain(ex) is { } refusal)
+        {
+            // Another register claimed the reference or receipt first: nothing from this sale is kept.
+            if (tx != null) await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            if (clientRequestId != null && await ExistingSaleAsync(clientRequestId, dto.LocationId) is { } same)
+                return same;
+            throw refusal;
+        }
+
+        if (receiptTask != null) await _gcash!.FinalizeAsync(receiptTask);
 
         // Return response with full details (order was just created, so it will always exist)
         return (await BuildOrderResponse(order.OrderId))!;
@@ -479,8 +519,11 @@ public class OrderEntryService : IOrderEntryService
     {
         const int attempts = 5;
         await _db.Orders.AddAsync(order);
+        // Inside a transaction a failed insert aborts it, so each try gets a savepoint to return to.
+        var tx = _db.Database.CurrentTransaction;
         for (var attempt = 1; ; attempt++)
         {
+            if (tx != null) await tx.CreateSavepointAsync("order_number");
             try
             {
                 await _db.SaveChangesAsync();
@@ -490,6 +533,7 @@ public class OrderEntryService : IOrderEntryService
                 attempt < attempts
                 && ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "IX_Orders_OrderNumber" })
             {
+                if (tx != null) await tx.RollbackToSavepointAsync("order_number");
                 order.OrderNumber = await GenerateOrderNumberAsync(now);
             }
         }
@@ -640,6 +684,10 @@ public class OrderEntryService : IOrderEntryService
             dto.LocationId = currentUser.LocationId;
         }
 
+        var clientRequestId = CleanClientRequestId(dto.ClientRequestId);
+        if (clientRequestId != null && await ExistingSaleAsync(clientRequestId, dto.LocationId) is { } repeated)
+            return repeated;
+
         await EnsureShiftIsOpenAsync(dto.LocationId, now);
 
         // Validate location if provided
@@ -682,6 +730,9 @@ public class OrderEntryService : IOrderEntryService
 
         if (dto.IsPartialPayment && !isGcash)
             throw new InvalidOperationException("Partial payment is only available for GCash.");
+
+        // Issue #28: the full payment or the downpayment needs its own reference and receipt.
+        var gcash = isGcash ? await RequireGcashEvidenceAsync(clientRequestId, dto.GcashReference, dto.GcashReceiptReference) : null;
 
         // Price the cart before creating the order so a failed payment check leaves no orphan order.
         decimal totalAmount = 0;
@@ -729,49 +780,81 @@ public class OrderEntryService : IOrderEntryService
             TotalAmount = totalAmount,
             AmountTendered = amountTendered,
             ChangeAmount = changeAmount,
+            ClientRequestId = clientRequestId,
             CreatedAt = now,
             UpdatedAt = now
         };
 
-        await InsertOrderWithUniqueNumberAsync(order, now);
-
-        await _db.OrderItems.AddRangeAsync(pricedItems.Select(p => new OrderItem
+        // The order, its items, its payment and any GCash evidence are saved together.
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync() : null;
+        ProofFileTask? receiptTask = null;
+        try
         {
-            OrderId = order.OrderId,
-            VariationId = p.Item.VariationId,
-            Quantity = p.Item.Quantity,
-            UnitPrice = p.UnitPrice,
-            Subtotal = p.Subtotal,
-            CreatedAt = now
-        }));
+            await InsertOrderWithUniqueNumberAsync(order, now);
 
-        if (amountPaidNow > 0)
-        {
-            await _db.Payments.AddAsync(new Payment
+            await _db.OrderItems.AddRangeAsync(pricedItems.Select(p => new OrderItem
             {
                 OrderId = order.OrderId,
-                PaymentChannel = order.PaymentMethod,
-                AmountPaid = amountPaidNow,
-                PaymentStatus = "Success",
-                PaidAt = now
+                VariationId = p.Item.VariationId,
+                Quantity = p.Item.Quantity,
+                UnitPrice = p.UnitPrice,
+                Subtotal = p.Subtotal,
+                CreatedAt = now
+            }));
+
+            if (amountPaidNow > 0)
+            {
+                var payment = new Payment
+                {
+                    OrderId = order.OrderId,
+                    PaymentChannel = order.PaymentMethod,
+                    AmountPaid = amountPaidNow,
+                    PaymentStatus = "Success",
+                    PaidAt = now
+                };
+                await _db.Payments.AddAsync(payment);
+                if (gcash != null)
+                    receiptTask = await _gcash!.AddAsync(order, payment,
+                        isPartial ? GcashPaymentStages.Downpayment : GcashPaymentStages.Full, gcash, now);
+            }
+
+            await _db.OrderStatusHistories.AddAsync(new OrderStatusHistory
+            {
+                OrderId = order.OrderId,
+                OldStatus = "New",
+                NewStatus = order.OrderStatus,
+                ChangedBy = await _staff.CurrentStaffIdAsync() ?? dto.SubmittedBy,
+                Remarks = isPartial
+                    ? $"50% GCash downpayment of ₱{amountPaidNow:N2} confirmed in wallet. Balance of ₱{totalAmount - amountPaidNow:N2} outstanding."
+                    : isGcash
+                        ? $"Full GCash payment of ₱{amountPaidNow:N2} confirmed in wallet."
+                        : isCash ? $"Paid in full with cash (₱{amountPaidNow:N2})." : null,
+                CreatedAt = now
             });
+
+            await _db.SaveChangesAsync();
+            if (tx != null) await tx.CommitAsync();
+        }
+        catch (DbUpdateException ex) when (clientRequestId != null
+            && ex.InnerException is Npgsql.PostgresException { SqlState: "23505", ConstraintName: "IX_Orders_ClientRequestId" })
+        {
+            // The same request finished on another connection first: hand back that sale.
+            if (tx != null) await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            return await ExistingSaleAsync(clientRequestId, dto.LocationId)
+                ?? throw new InvalidOperationException("This sale is already being saved. Check Order Management before trying again.");
+        }
+        catch (DbUpdateException ex) when (_gcash?.Explain(ex) is { } refusal)
+        {
+            // Another register claimed the reference or receipt first: nothing from this sale is kept.
+            if (tx != null) await tx.RollbackAsync();
+            _db.ChangeTracker.Clear();
+            if (clientRequestId != null && await ExistingSaleAsync(clientRequestId, dto.LocationId) is { } same)
+                return same;
+            throw refusal;
         }
 
-        await _db.OrderStatusHistories.AddAsync(new OrderStatusHistory
-        {
-            OrderId = order.OrderId,
-            OldStatus = "New",
-            NewStatus = order.OrderStatus,
-            ChangedBy = await _staff.CurrentStaffIdAsync() ?? dto.SubmittedBy,
-            Remarks = isPartial
-                ? $"50% GCash downpayment of ₱{amountPaidNow:N2} confirmed in wallet. Balance of ₱{totalAmount - amountPaidNow:N2} outstanding."
-                : isGcash
-                    ? $"Full GCash payment of ₱{amountPaidNow:N2} confirmed in wallet."
-                    : isCash ? $"Paid in full with cash (₱{amountPaidNow:N2})." : null,
-            CreatedAt = now
-        });
-
-        await _db.SaveChangesAsync();
+        if (receiptTask != null) await _gcash!.FinalizeAsync(receiptTask);
         await AuditOrderCreatedAsync(order, downpayment: isPartial);
 
         // Institutional orders reserve/consume branch stock when placed. Delivery
