@@ -104,6 +104,18 @@ services:
       - key: POS_UPLOAD_SIGNING_SECRET
         sync: false
 
+      # ── Signed Sales Report email (issue #30; see SALES-REPORT-EMAIL.md) ──
+      # The owner who receives each signed report. Managers never type an address.
+      - key: SALES_REPORT_OWNER_EMAIL
+        sync: false
+      # The Google Apps Script web app that sends it from the dedicated Gmail account
+      # (deploy/sales-report-mailer.gs), and the shared secret pasted into that script.
+      # Unset = Submit explains what's missing; print and Excel keep working.
+      - key: SALES_REPORT_MAILER_URL
+        sync: false
+      - key: SALES_REPORT_MAILER_SECRET
+        sync: false
+
       # ── Payments (Xendit) ──
       # Deferred: payment configuration is intentionally omitted from this
       # deployment. Add XENDIT_SECRET_KEY / XENDIT_PUBLIC_KEY / XENDIT_CALLBACK_TOKEN

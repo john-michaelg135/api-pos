@@ -337,6 +337,33 @@ public partial class PosDbContext : DbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        // ── SalesReportSubmission: a signed Sales Report emailed to the owner (issue #30) ──
+        modelBuilder.Entity<SalesReportSubmission>(entity =>
+        {
+            entity.HasKey(e => e.SubmissionId);
+            entity.Property(e => e.SubmissionId).ValueGeneratedNever();
+            // The database decides concurrent requests: one row, so one email, per confirmation.
+            entity.HasIndex(e => e.ConfirmationKey).IsUnique().HasDatabaseName(SalesReportSubmissionIndexes.ConfirmationKey);
+            entity.HasIndex(e => e.Reference).IsUnique();
+            entity.HasIndex(e => e.CreatedAt);
+            entity.Property(e => e.Reference).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.SignerPortalUserId).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.SignerName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.SignerRole).IsRequired().HasMaxLength(50);
+            entity.Property(e => e.ScopeLabel).IsRequired().HasMaxLength(300);
+            entity.Property(e => e.Fingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.GrossSales).HasColumnType("numeric(14,2)");
+            entity.Property(e => e.NetSales).HasColumnType("numeric(14,2)");
+            entity.Property(e => e.Recipient).IsRequired().HasMaxLength(254);
+            entity.Property(e => e.Subject).IsRequired().HasMaxLength(300);
+            entity.Property(e => e.FileName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(20);
+            entity.Property(e => e.GmailMessageId).HasMaxLength(100);
+            entity.Property(e => e.ErrorCode).HasMaxLength(40);
+            entity.Property(e => e.Error).HasMaxLength(500);
+            entity.Property(e => e.Version).IsConcurrencyToken();
+        });
+
         // ── CartItem (Sprint 3 — CRMS read endpoint) ──
         modelBuilder.Entity<CartItem>(entity =>
         {
@@ -675,6 +702,7 @@ public partial class PosDbContext : DbContext
     public DbSet<RefundRequest> RefundRequests { get; set; }
     public DbSet<StockAdjustment> StockAdjustments { get; set; }
     public DbSet<StockLossSignature> StockLossSignatures { get; set; }
+    public DbSet<SalesReportSubmission> SalesReportSubmissions { get; set; }
     public DbSet<CartItem> CartItems { get; set; }
     public DbSet<OrderStatusHistory> OrderStatusHistories { get; set; }
     public DbSet<OrderDeliveryConfirmation> OrderDeliveryConfirmations { get; set; }
@@ -693,4 +721,10 @@ public static class GcashEvidenceIndexes
     public const string Reference = "IX_GcashPaymentEvidence_ReferenceNumber";
     public const string Receipt = "IX_GcashPaymentEvidence_ReceiptFileId";
     public const string OrderStage = "IX_GcashPaymentEvidence_OrderId_Stage";
+}
+
+/// <summary>Index names the submission service recognises in unique-violation errors.</summary>
+public static class SalesReportSubmissionIndexes
+{
+    public const string ConfirmationKey = "IX_SalesReportSubmissions_ConfirmationKey";
 }

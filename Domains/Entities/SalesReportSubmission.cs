@@ -1,0 +1,72 @@
+namespace Domains.Entities;
+
+/// <summary>
+/// One signed Sales Report a manager confirmed for emailing to the owner. The confirmation key is
+/// created by the signing dialog: repeated clicks and retried requests for the same confirmation
+/// find this row instead of sending another copy.
+/// </summary>
+public class SalesReportSubmission
+{
+    public Guid SubmissionId { get; set; }
+
+    /// <summary>Unique per signed confirmation (the dialog's idempotency key).</summary>
+    public Guid ConfirmationKey { get; set; }
+
+    /// <summary>Shown to the manager and in the email, e.g. SR-20261204-3F9A1C.</summary>
+    public string Reference { get; set; } = string.Empty;
+
+    public string SignerPortalUserId { get; set; } = string.Empty;
+    public string SignerName { get; set; } = string.Empty;
+    public string SignerRole { get; set; } = string.Empty;
+    public DateTime SignedAt { get; set; }
+
+    public DateTime PeriodFrom { get; set; }
+    public DateTime PeriodTo { get; set; }
+
+    /// <summary>The branch picked; null for all the branches the signer may see.</summary>
+    public int? LocationId { get; set; }
+    public string ScopeLabel { get; set; } = string.Empty;
+
+    /// <summary>The fingerprint of the figures that were signed (see SalesReportFingerprint).</summary>
+    public string Fingerprint { get; set; } = string.Empty;
+    public int Transactions { get; set; }
+    public decimal GrossSales { get; set; }
+    public decimal NetSales { get; set; }
+
+    public string Recipient { get; set; } = string.Empty;
+    public string Subject { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+
+    /// <summary>The PDF and body as signed, kept until Gmail accepts them so a retry sends the same report.</summary>
+    public byte[]? Pdf { get; set; }
+    public string? Body { get; set; }
+
+    /// <summary>Sending, Sent, Failed or Uncertain (see SalesReportSubmissionStatus).</summary>
+    public string Status { get; set; } = string.Empty;
+    public int Attempts { get; set; }
+    public string? GmailMessageId { get; set; }
+    public string? ErrorCode { get; set; }
+    public string? Error { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+    public DateTime? SentAt { get; set; }
+
+    /// <summary>Changes on every update, so two requests can't both start a send.</summary>
+    public Guid Version { get; set; }
+}
+
+public static class SalesReportSubmissionStatus
+{
+    /// <summary>A send is in progress.</summary>
+    public const string Sending = "Sending";
+
+    /// <summary>Gmail accepted the message (GmailMessageId is set).</summary>
+    public const string Sent = "Sent";
+
+    /// <summary>Gmail certainly did not send it; the same signed report may be sent again.</summary>
+    public const string Failed = "Failed";
+
+    /// <summary>No definite answer from Gmail; the owner may already have it.</summary>
+    public const string Uncertain = "Uncertain";
+}

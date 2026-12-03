@@ -187,6 +187,8 @@ public class AnalyticsService : IAnalyticsService
         }
         report.Trend = trend.Values.OrderBy(l => l.Label).ToList();
 
+        report.Fingerprint = Applications.SalesReportSubmissions.SalesReportFingerprint.Of(
+            report, AllowedLocations(filter.LocationId));
         return report;
     }
 
