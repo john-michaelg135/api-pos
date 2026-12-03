@@ -197,4 +197,66 @@ public class AccrualRefundReportTests
         Assert.Equal("Shipped", pos.Db.Orders.Single().OrderStatus);
         Assert.NotNull(shipped);
     }
+
+    [Fact]
+    public async Task A_forfeited_downpayment_is_a_misc_sale_not_gross_sales_or_a_product()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        pos.Db.Orders.Add(new Order
+        {
+            OrderId = 60, OrderNumber = "ORD-20261115-0001", OrderType = "Institutional", OrderSource = "POS", LocationId = 8,
+            PaymentMethod = "GCash", PaymentStatus = "Forfeited", OrderStatus = "Cancelled", TotalAmount = 1000m,
+            CreatedAt = NovStart.AddDays(10), UpdatedAt = NovStart.AddDays(12), ApprovedAt = NovStart.AddDays(12),
+        });
+        pos.Db.Payments.Add(new Payment { OrderId = 60, AmountPaid = 500m, PaymentStatus = "Success", PaymentChannel = "GCash", PaidAt = NovStart.AddDays(10) });
+        pos.Db.SaveChanges();
+
+        var nov = await Report(pos, NovStart, DecStart);
+
+        Assert.Equal(310m, nov.Current.GrossSales);
+        Assert.Equal(500m, nov.Current.MiscSales);
+        Assert.Equal(810m, nov.Current.NetSales);
+        Assert.DoesNotContain(nov.ByProduct, p => p.ProductName == "Forfeited downpayment");
+    }
+
+    [Fact]
+    public async Task System_losses_cover_recorded_losses_unsellable_refunds_and_damaged_deliveries()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var at = NovStart.AddDays(5);
+        pos.Db.ProductPrices.Add(new ProductPrice { PriceId = 1, VariationId = 11, Price = 300m, IsActive = true, EffectiveFrom = NovStart.AddDays(-30), CreatedAt = NovStart.AddDays(-30) });
+        // Recorded by a manager.
+        pos.Db.StockAdjustments.Add(new StockAdjustment
+        {
+            AdjustmentId = 1, VariationId = 11, LocationId = 8, Quantity = -1, AdjustmentType = InventoryService.StockLossType,
+            Status = "Approved", Reason = "Mishandled", LossReason = "Mishandled", UnitPrice = 300m, CreatedAt = at,
+        });
+        // Refunded as unsellable: written off when the refund was approved.
+        pos.Db.StockMovements.Add(new StockMovement
+        {
+            VariationId = 11, LocationId = 8, QuantityDelta = -1, MovementType = "Loss", OrderId = 47,
+            Notes = "Damaged/Expired (Unsellable)", OccurredAt = at,
+        });
+        // Damaged on delivery: 2 units never went into stock.
+        pos.Db.StockTransfers.Add(new StockTransfer
+        {
+            TransferId = "TR-001", DestinationBranchId = "8", Status = "Completed", ReceivedAt = at, TransferDate = at,
+            Items = [new StockTransferItem { ProductId = "p", ProductName = "Ube Halaya Smooth", Quantity = 10, ResolvedVariationId = 11, ReceivedQuantity = 8, DamagedQuantity = 2 }],
+        });
+        pos.Db.SaveChanges();
+
+        var nov = await Report(pos, NovStart, DecStart);
+
+        Assert.Equal(300m + 310m + 600m, nov.Current.SystemLosses);
+        Assert.Equal(4, nov.Current.UnitsLost);
+        Assert.Equal(3, nov.Current.LossCount);
+        Assert.Equal(
+            ["Recorded by a manager", "Refunded as unsellable", "Damaged on delivery"],
+            nov.ByLossReason.Select(l => l.Source));
+        Assert.Equal("Damaged/Expired (Unsellable)", nov.ByLossReason[1].Label);
+        Assert.Equal("Delivery TR-001", nov.ByLossReason[2].Label);
+        Assert.Equal(310m, nov.Current.NetSales); // losses never change net sales
+    }
 }

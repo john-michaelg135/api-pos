@@ -199,9 +199,23 @@ public class AnalyticsService : IAnalyticsService
         string? LossReason = null,
         int? LocationId = null,
         // A rejected refund request added back to sales on the day it was rejected.
-        decimal ReturnsReversed = 0)
+        decimal ReturnsReversed = 0,
+        // Misc. sales: a cancelled order's forfeited (non-refundable) downpayment.
+        decimal MiscSales = 0,
+        // System losses only: where the loss came from (see LossSources).
+        string? LossSource = null)
     {
         public bool IsLoss => LossKey != null;
+        public bool IsMisc => MiscSales != 0;
+    }
+
+    // Where a system loss came from, in the order the report lists them.
+    private static class LossSources
+    {
+        public const string Recorded = "Recorded by a manager";
+        public const string Refunded = "Refunded as unsellable";
+        public const string Delivery = "Damaged on delivery";
+        public static readonly string[] Order = [Recorded, Refunded, Delivery];
     }
 
     // One refund request line as the refunds-payable roll-forward needs it.
@@ -242,20 +256,24 @@ public class AnalyticsService : IAnalyticsService
 
         var lossFacts = facts.Where(f => f.IsLoss).ToList();
         report.ByLossReason = lossFacts
-            .GroupBy(f => f.LossReason ?? "Other")
+            .GroupBy(f => new { Source = f.LossSource ?? LossSources.Recorded, Reason = f.LossReason ?? "Other" })
             .Select(g => new SalesReportLossLineDto
             {
-                Label = g.Key,
+                Source = g.Key.Source,
+                Label = g.Key.Reason,
                 LossCount = g.Select(f => f.LossKey).Distinct().Count(),
                 UnitsLost = g.Sum(f => f.UnitsLost),
                 SystemLosses = g.Sum(f => f.LossValue),
                 Share = SharePercent(g.Sum(f => f.LossValue), report.Current.SystemLosses),
             })
-            .OrderByDescending(l => l.SystemLosses)
+            .OrderBy(l => Array.IndexOf(LossSources.Order, l.Source))
+            .ThenByDescending(l => l.SystemLosses)
             .ThenBy(l => l.Label)
             .ToList();
 
+        // Products only: a forfeited downpayment is a misc. sale, not a product sold.
         report.ByProduct = facts
+            .Where(f => !f.IsMisc)
             .GroupBy(f => f.VariationId)
             .Select(g =>
             {
@@ -433,7 +451,113 @@ public class AnalyticsService : IAnalyticsService
                 LossValue: (loss.UnitPrice ?? 0) * units,
                 LossKey: $"loss-{loss.AdjustmentId}",
                 LossReason: loss.LossReason ?? "Other",
-                LocationId: loss.Location?.LocationId));
+                LocationId: loss.Location?.LocationId,
+                LossSource: LossSources.Recorded));
+        }
+
+        // Refunded goods that couldn't be resold: written off when the refund was approved,
+        // valued at the price the customer paid for them.
+        var allowed = AllowedLocations(locationId);
+        var refundLossQuery = _db.StockMovements.AsNoTracking()
+            .Where(m => m.MovementType == "Loss" && m.OrderId.HasValue);
+        if (allowed != null) refundLossQuery = refundLossQuery.Where(m => allowed.Contains(m.LocationId));
+        if (from.HasValue) refundLossQuery = refundLossQuery.Where(m => m.OccurredAt >= from.Value);
+        if (to.HasValue) refundLossQuery = refundLossQuery.Where(m => m.OccurredAt <= to.Value);
+        var refundLosses = await refundLossQuery
+            .Select(m => new
+            {
+                m.StockMovementId,
+                m.OccurredAt,
+                m.Location,
+                m.VariationId,
+                m.Variation!.Sku,
+                m.Variation.VariationName,
+                m.Variation.Product.ProductName,
+                m.QuantityDelta,
+                m.Notes,
+                UnitPrice = _db.OrderItems
+                    .Where(i => i.OrderId == m.OrderId && i.VariationId == m.VariationId)
+                    .Select(i => (decimal?)i.UnitPrice)
+                    .FirstOrDefault(),
+            })
+            .ToListAsync();
+        foreach (var loss in refundLosses)
+        {
+            var units = Math.Abs(loss.QuantityDelta);
+            facts.Add(new SalesFact(
+                loss.OccurredAt, BranchLabel(loss.Location), string.Empty, string.Empty, loss.VariationId,
+                loss.Sku ?? string.Empty, loss.ProductName ?? "Unknown", loss.VariationName ?? "Unknown",
+                null, null, 0, 0, 0, 0, 0,
+                UnitsLost: units,
+                LossValue: (loss.UnitPrice ?? 0) * units,
+                LossKey: $"refund-loss-{loss.StockMovementId}",
+                LossReason: RefundLossReason(loss.Notes),
+                LocationId: loss.Location?.LocationId,
+                LossSource: LossSources.Refunded));
+        }
+
+        // Units reported damaged when a delivery was received: they never went into stock.
+        // Valued at the selling price in effect on the day the delivery was received.
+        var deliveryQuery = _db.StockTransferItems.AsNoTracking()
+            .Where(i => i.DamagedQuantity > 0 && i.ResolvedVariationId.HasValue
+                && i.Transfer!.Status == "Completed" && i.Transfer.ReceivedAt.HasValue);
+        if (from.HasValue) deliveryQuery = deliveryQuery.Where(i => i.Transfer!.ReceivedAt >= from.Value);
+        if (to.HasValue) deliveryQuery = deliveryQuery.Where(i => i.Transfer!.ReceivedAt <= to.Value);
+        var damaged = (await deliveryQuery
+            .Select(i => new
+            {
+                i.Id,
+                i.TransferId,
+                ReceivedAt = i.Transfer!.ReceivedAt!.Value,
+                i.Transfer.DestinationBranchId,
+                VariationId = i.ResolvedVariationId!.Value,
+                i.DamagedQuantity,
+            })
+            .ToListAsync())
+            .Select(i => new { Item = i, LocationId = int.TryParse(i.DestinationBranchId, out var id) ? id : (int?)null })
+            .Where(i => i.LocationId.HasValue && (allowed == null || allowed.Contains(i.LocationId.Value)))
+            .ToList();
+        if (damaged.Count > 0)
+        {
+            var variationIds = damaged.Select(d => d.Item.VariationId).Distinct().ToList();
+            var locationIds = damaged.Select(d => d.LocationId!.Value).Distinct().ToList();
+            var variations = await _db.ProductVariations.AsNoTracking()
+                .Where(v => variationIds.Contains(v.VariationId))
+                .Select(v => new { v.VariationId, v.Sku, v.VariationName, v.Product.ProductName })
+                .ToDictionaryAsync(v => v.VariationId);
+            var prices = await _db.ProductPrices.AsNoTracking()
+                .Where(p => variationIds.Contains(p.VariationId) && p.Price > 0)
+                .Select(p => new { p.VariationId, p.Price, p.EffectiveFrom, p.IsActive })
+                .ToListAsync();
+            var places = await _db.Locations.AsNoTracking()
+                .Where(l => locationIds.Contains(l.LocationId))
+                .ToDictionaryAsync(l => l.LocationId);
+
+            foreach (var d in damaged)
+            {
+                var price = prices
+                    .Where(p => p.VariationId == d.Item.VariationId && p.EffectiveFrom <= d.Item.ReceivedAt)
+                    .OrderByDescending(p => p.EffectiveFrom)
+                    .Select(p => (decimal?)p.Price)
+                    .FirstOrDefault()
+                    ?? prices.Where(p => p.VariationId == d.Item.VariationId && p.IsActive)
+                        .OrderByDescending(p => p.EffectiveFrom)
+                        .Select(p => (decimal?)p.Price)
+                        .FirstOrDefault()
+                    ?? 0m;
+                variations.TryGetValue(d.Item.VariationId, out var v);
+                places.TryGetValue(d.LocationId!.Value, out var place);
+                facts.Add(new SalesFact(
+                    d.Item.ReceivedAt, BranchLabel(place), string.Empty, string.Empty, d.Item.VariationId,
+                    v?.Sku ?? string.Empty, v?.ProductName ?? "Unknown", v?.VariationName ?? "Unknown",
+                    null, null, 0, 0, 0, 0, 0,
+                    UnitsLost: d.Item.DamagedQuantity,
+                    LossValue: price * d.Item.DamagedQuantity,
+                    LossKey: $"delivery-{d.Item.Id}",
+                    LossReason: $"Delivery {d.Item.TransferId}",
+                    LocationId: d.LocationId,
+                    LossSource: LossSources.Delivery));
+            }
         }
 
         foreach (var forfeit in forfeits.Where(f => f.Kept > 0))
@@ -441,8 +565,9 @@ public class AnalyticsService : IAnalyticsService
             facts.Add(new SalesFact(
                 forfeit.At, BranchLabel(forfeit.Location), ChannelLabel(forfeit.OrderSource, forfeit.OrderType),
                 PaymentLabel(forfeit.PaymentMethod), 0, string.Empty, "Forfeited downpayment", "Cancelled order",
-                forfeit.OrderId, null, 0, 0, forfeit.Kept, 0, 0,
-                LocationId: forfeit.Location?.LocationId));
+                forfeit.OrderId, null, 0, 0, 0, 0, 0,
+                LocationId: forfeit.Location?.LocationId,
+                MiscSales: forfeit.Kept));
         }
 
         foreach (var order in sales)
@@ -578,7 +703,7 @@ public class AnalyticsService : IAnalyticsService
         var owed = payables.Where(l => l.RequestedAt <= to && (l.DecidedAt == null || l.DecidedAt > to)).ToList();
 
         static decimal Net(IEnumerable<SalesFact> f) =>
-            f.Sum(x => x.Gross - x.Discount - x.Returns + x.ReturnsReversed);
+            f.Sum(x => x.Gross - x.Discount - x.Returns + x.ReturnsReversed + x.MiscSales);
 
         return new NetSalesSummaryDto
         {
@@ -604,12 +729,13 @@ public class AnalyticsService : IAnalyticsService
         totals.Discounts = facts.Sum(f => f.Discount);
         totals.Returns = facts.Sum(f => f.Returns);
         totals.ReturnsReversed = facts.Sum(f => f.ReturnsReversed);
-        totals.NetSales = totals.GrossSales - totals.Discounts - totals.Returns + totals.ReturnsReversed;
+        totals.MiscSales = facts.Sum(f => f.MiscSales);
+        totals.NetSales = totals.GrossSales - totals.Returns + totals.ReturnsReversed - totals.Discounts + totals.MiscSales;
         totals.Transactions = facts.Where(f => f.OrderId.HasValue).Select(f => f.OrderId).Distinct().Count();
         totals.UnitsSold = facts.Sum(f => f.Units);
         totals.RefundCount = facts.Where(f => f.RefundKey != null).Select(f => f.RefundKey).Distinct().Count();
         totals.AverageTransaction = totals.Transactions > 0
-            ? Math.Round((totals.GrossSales - totals.Discounts) / totals.Transactions, 2)
+            ? Math.Round((totals.GrossSales - totals.Discounts + totals.MiscSales) / totals.Transactions, 2)
             : 0;
         totals.SystemLosses = facts.Sum(f => f.LossValue);
         totals.UnitsLost = facts.Sum(f => f.UnitsLost);
@@ -633,6 +759,24 @@ public class AnalyticsService : IAnalyticsService
 
     private static decimal SharePercent(decimal part, decimal total) =>
         total != 0 ? Math.Round(part / total * 100, 1) : 0;
+
+    // "Damaged/Expired (Unsellable)" from the refund reason saved on the loss movement.
+    private static string RefundLossReason(string? notes) =>
+        string.IsNullOrWhiteSpace(notes) || notes.StartsWith("System loss:", StringComparison.OrdinalIgnoreCase)
+            ? "Unsellable return"
+            : notes.Trim();
+
+    // The branches the caller may see, narrowed to the requested one; null means every branch.
+    private int[]? AllowedLocations(int? locationId)
+    {
+        var currentUser = _httpContextAccessor.HttpContext?.GetCurrentUser();
+        if (currentUser is { IsSuperUser: false })
+        {
+            var mine = currentUser.LocationIds;
+            return locationId.HasValue ? mine.Where(l => l == locationId.Value).ToArray() : mine;
+        }
+        return locationId.HasValue ? [locationId.Value] : null;
+    }
 
     private static string BranchLabel(Domains.Entities.Location? location) =>
         location == null ? "Unassigned"

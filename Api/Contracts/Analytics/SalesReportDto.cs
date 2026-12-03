@@ -28,7 +28,7 @@ public class SalesReportDto
     /// <summary>Money owed back to customers: start of period + requests filed − paid out − rejected = end of period.</summary>
     public SalesReportRefundsPayableDto RefundsPayable { get; set; } = new();
 
-    /// <summary>System losses (stock written off as unsellable) by reason: Expired, Damaged, ...</summary>
+    /// <summary>System losses by source (recorded, refunded as unsellable, damaged on delivery), then reason.</summary>
     public List<SalesReportLossLineDto> ByLossReason { get; set; } = new();
 
     /// <summary>"day" when the period spans up to 62 days, otherwise "month".</summary>
@@ -46,7 +46,9 @@ public class SalesReportTotalsDto
     public decimal Returns { get; set; }
     /// <summary>Refund requests rejected in the period, added back to sales.</summary>
     public decimal ReturnsReversed { get; set; }
-    /// <summary>Gross sales − discounts − returns + rejected refunds added back.</summary>
+    /// <summary>Misc. sales: forfeited (non-refundable) downpayments on cancelled orders.</summary>
+    public decimal MiscSales { get; set; }
+    /// <summary>Gross sales − returns + rejected refunds added back − discounts + misc. sales.</summary>
     public decimal NetSales { get; set; }
     public int Transactions { get; set; }
     public int UnitsSold { get; set; }
@@ -68,6 +70,9 @@ public class SalesReportTotalsDto
 
 public class SalesReportLossLineDto
 {
+    /// <summary>Recorded by a manager, Refunded as unsellable, or Damaged on delivery.</summary>
+    public string Source { get; set; } = string.Empty;
+    /// <summary>The reason within the source (Expired, Damaged/Expired (Unsellable), Delivery TR-001...).</summary>
     public string Label { get; set; } = string.Empty;
     public int LossCount { get; set; }
     public int UnitsLost { get; set; }
