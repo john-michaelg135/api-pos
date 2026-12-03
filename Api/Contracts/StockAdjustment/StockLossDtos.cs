@@ -8,9 +8,10 @@ public static class StockLossReasons
     public const string Expired = "Expired";
     public const string Damaged = "Damaged";
     public const string Mishandled = "Mishandled";
+    public const string Spoiled = "Spoiled";
     public const string Other = "Other";
 
-    public static readonly string[] All = [Expired, Damaged, Mishandled, Other];
+    public static readonly string[] All = [Expired, Damaged, Mishandled, Spoiled];
 }
 
 /// <summary>A manager writes off units that can no longer be sold. Stock goes down straight away.</summary>

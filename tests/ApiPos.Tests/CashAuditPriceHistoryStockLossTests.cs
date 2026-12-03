@@ -231,7 +231,7 @@ public class CashAuditPriceHistoryStockLossTests
     }
 
     [Fact]
-    public async Task Other_needs_a_description_and_unknown_reasons_are_refused()
+    public async Task Other_and_unknown_reasons_are_refused()
     {
         using var pos = new PosHarness();
         SeedCatalog(pos);
@@ -240,7 +240,7 @@ public class CashAuditPriceHistoryStockLossTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecordStockLossAsync(new RecordStockLossDto
         {
-            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Other,
+            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Other, Notes = "Inventory check",
         }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecordStockLossAsync(new RecordStockLossDto
         {

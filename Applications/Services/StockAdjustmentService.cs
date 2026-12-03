@@ -187,8 +187,6 @@ public class StockAdjustmentService : IStockAdjustmentService
         var notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
         if (notes is { Length: > 500 })
             throw new InvalidOperationException("Notes must not exceed 500 characters.");
-        if (reason == StockLossReasons.Other && notes is null)
-            throw new InvalidOperationException("Describe what happened when the reason is Other.");
 
         var variation = await _db.ProductVariations
             .Include(v => v.Product)

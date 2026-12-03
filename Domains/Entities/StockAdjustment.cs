@@ -31,7 +31,7 @@ public class StockAdjustment
 
     public DateTime CreatedAt { get; set; }
 
-    // System loss only: why the units became unsellable (Expired, Damaged, Mishandled, Other)
+    // System loss only: why the units became unsellable (Expired, Damaged, Mishandled, Spoiled)
     public string? LossReason { get; set; }
 
     // System loss only: the selling price at the time, so the loss can be valued later
