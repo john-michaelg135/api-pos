@@ -28,6 +28,19 @@ if (File.Exists(envPath))
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Share the local demo setting with the sibling Next.js checkout.
+const string minimumWeightKey = "NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG";
+if (builder.Environment.IsDevelopment() && Environment.GetEnvironmentVariable(minimumWeightKey) is null)
+{
+    var webEnv = Path.Combine(builder.Environment.ContentRootPath, "..", "web-pos", ".env.local");
+    if (File.Exists(webEnv))
+    {
+        var settings = DotNetEnv.Env.NoEnvVars().Load(webEnv);
+        var minimumWeight = settings.LastOrDefault(pair => pair.Key == minimumWeightKey).Value;
+        Environment.SetEnvironmentVariable(minimumWeightKey, minimumWeight);
+    }
+}
+
 // ── Kestrel limits ──
 // The web-pos frontend proxies /api-pos/* through Next.js, which forwards the
 // browser's NextAuth session cookie. For cashier accounts that cookie is large

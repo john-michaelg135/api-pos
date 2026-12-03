@@ -16,7 +16,9 @@ namespace Applications.Services;
 
 public class OrderEntryService : IOrderEntryService
 {
-    private const decimal MinimumInstitutionalWeightKg = 20m;
+    private static readonly int MinimumInstitutionalWeightKg =
+        int.TryParse(Environment.GetEnvironmentVariable("NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG")?.Trim(),
+            NumberStyles.None, CultureInfo.InvariantCulture, out var kg) && kg > 0 ? kg : 20;
 
     private readonly PosDbContext _db;
     private readonly IInventoryService _inventoryService;
