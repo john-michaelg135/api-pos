@@ -149,7 +149,7 @@ public class CashAuditPriceHistoryStockLossTests
 
         var loss = await service.RecordStockLossAsync(new RecordStockLossDto
         {
-            VariationId = 11, LocationId = 8, Quantity = 3, LossReason = "expired", Notes = "Past best-before date",
+            VariationId = 11, LocationId = 8, Quantity = 3, LossReason = "expired", SignerName = "Ben Santos", Signature = TestSignatures.Signed, Notes = "Past best-before date",
         });
 
         Assert.Equal(7, pos.Db.Stocks.Single().Quantity);
@@ -188,8 +188,8 @@ public class CashAuditPriceHistoryStockLossTests
         pos.Db.OrderItems.Add(new OrderItem { OrderId = 900, VariationId = 11, Quantity = 3, UnitPrice = 150m, Subtotal = 450m });
         pos.Db.SaveChanges();
         pos.SignIn(Manager);
-        await Adjustments(pos).RecordStockLossAsync(new RecordStockLossDto { VariationId = 11, LocationId = 8, Quantity = 2, LossReason = StockLossReasons.Expired });
-        await Adjustments(pos).RecordStockLossAsync(new RecordStockLossDto { VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Damaged });
+        await Adjustments(pos).RecordStockLossAsync(new RecordStockLossDto { VariationId = 11, LocationId = 8, Quantity = 2, LossReason = StockLossReasons.Expired, SignerName = "Ben Santos", Signature = TestSignatures.Signed });
+        await Adjustments(pos).RecordStockLossAsync(new RecordStockLossDto { VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Damaged, SignerName = "Ben Santos", Signature = TestSignatures.Signed });
 
         var report = await new AnalyticsService(pos.Db, pos.Accessor).GetSalesReportAsync(new Api.Contracts.Analytics.AnalyticsFilterDto
         {
@@ -222,7 +222,7 @@ public class CashAuditPriceHistoryStockLossTests
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Adjustments(pos).RecordStockLossAsync(new RecordStockLossDto
         {
-            VariationId = 11, LocationId = 8, Quantity = 3, LossReason = StockLossReasons.Damaged,
+            VariationId = 11, LocationId = 8, Quantity = 3, LossReason = StockLossReasons.Damaged, SignerName = "Ben Santos", Signature = TestSignatures.Signed,
         }));
 
         Assert.Contains("Only 2 unit(s)", error.Message);
@@ -240,11 +240,11 @@ public class CashAuditPriceHistoryStockLossTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecordStockLossAsync(new RecordStockLossDto
         {
-            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Other, Notes = "Inventory check",
+            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = StockLossReasons.Other, SignerName = "Ben Santos", Signature = TestSignatures.Signed, Notes = "Inventory check",
         }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RecordStockLossAsync(new RecordStockLossDto
         {
-            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = "Stolen?",
+            VariationId = 11, LocationId = 8, Quantity = 1, LossReason = "Stolen?", SignerName = "Ben Santos", Signature = TestSignatures.Signed,
         }));
         Assert.Equal(10, pos.Db.Stocks.Single().Quantity);
     }
