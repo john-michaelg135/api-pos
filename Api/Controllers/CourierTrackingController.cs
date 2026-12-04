@@ -21,6 +21,27 @@ public class CourierTrackingController : ControllerBase
     [ProducesResponseType(typeof(CourierCapabilityDto), StatusCodes.Status200OK)]
     public IActionResult Capability() => Ok(_service.Capability());
 
+    // GET api-pos/order-management/orders/{orderId}/courier-booking
+    // The saved courier status (kept current by webhooks and the reconciler). No Lalamove call, so
+    // an open order can poll it. 204 when no booking is linked.
+    [HttpGet("orders/{orderId:int}/courier-booking")]
+    [ProducesResponseType(typeof(OrderCourierTrackingDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Current(int orderId)
+    {
+        if (PosRoleAuthorization.RequireCashierOrManager(HttpContext) is { } denied) return denied;
+        try
+        {
+            var (found, tracking) = await _service.CurrentAsync(orderId, HttpContext.RequestAborted);
+            if (!found) return NotFound($"Order with ID {orderId} not found.");
+            return tracking is null ? NoContent() : Ok(tracking);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+    }
+
     // POST api-pos/order-management/orders/{orderId}/courier-booking/preview
     // Looks the booking up in Lalamove so staff can check it before linking. Changes nothing.
     [HttpPost("orders/{orderId:int}/courier-booking/preview")]

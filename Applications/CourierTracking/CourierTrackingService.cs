@@ -197,6 +197,19 @@ public sealed class CourierTrackingService
         return await TrackingForAsync(orderId, cancellationToken);
     }
 
+    /// <summary>
+    /// The order's saved courier status, as webhooks and the reconciler last left it. Never calls
+    /// Lalamove, so Order Management can poll it while an order is open. Found is false for an unknown
+    /// order; Tracking is null when the order has no linked booking.
+    /// </summary>
+    public async Task<(bool Found, OrderCourierTrackingDto? Tracking)> CurrentAsync(int orderId, CancellationToken cancellationToken = default)
+    {
+        var order = await _db.Orders.AsNoTracking().FirstOrDefaultAsync(o => o.OrderId == orderId, cancellationToken);
+        if (order is null) return (false, null);
+        EnsureLocationAccess(order);
+        return (true, await TrackingForAsync(orderId, cancellationToken));
+    }
+
     private const string UnavailableMessage =
         "Courier tracking is unavailable right now. Keep using the tracking link and confirm delivery as usual.";
 
