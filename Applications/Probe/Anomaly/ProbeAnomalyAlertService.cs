@@ -60,6 +60,31 @@ public sealed class ProbeAnomalyAlertPage
     public ProbeAnomalyScanInfo Scan { get; init; } = new();
 }
 
+public sealed record ProbeModelChannel(string Segment, string Label, bool Trained, int TrainingOrders);
+
+/// <summary>How reviewers handled the deployed model's alerts in the viewer's branches.</summary>
+public sealed record ProbeModelReviews(int New, int Reviewed, int Dismissed);
+
+/// <summary>
+/// The accuracy report for the deployed Isolation Forest model: what it was trained on, how it agreed with proxy labels
+/// when it was trained, and how its alerts were reviewed since. Deployed is false when no artifact is loaded.
+/// </summary>
+public sealed class ProbeModelReport
+{
+    public bool Deployed { get; init; }
+    /// <summary>Why no model is in use (missing or unreadable artifact); null when one is.</summary>
+    public string? Problem { get; init; }
+    public string? ArtifactId { get; init; }
+    public DateTime? TrainedAt { get; init; }
+    public DateTime? TrainedUntil { get; init; }
+    public int? TrainingDays { get; init; }
+    public double? Contamination { get; init; }
+    public int MinTrainingOrders { get; init; } = ProbeAnomalyAlertService.MinTrainingOrders;
+    public List<ProbeModelChannel> Channels { get; init; } = [];
+    public ProbeModelMetrics? Metrics { get; init; }
+    public ProbeModelReviews Reviews { get; init; } = new(0, 0, 0);
+}
+
 /// <summary>A short list of the newest alerts still marked New, for the Copilot's "right now".</summary>
 public sealed record ProbeAnomalyFeed(int NewCount, List<ProbeAnomalyAlertDto> Newest);
 
@@ -72,6 +97,8 @@ public class ProbeAnomalyAlertService
 {
     public static readonly string[] Statuses = ["New", "Reviewed", "Dismissed"];
     public const int MaxPageSize = 50;
+    /// <summary>Orders a channel needs before the trainer fits it a model (ml/probe_anomaly/train_iforest.py).</summary>
+    public const int MinTrainingOrders = 40;
 
     private readonly PosDbContext _db;
 
@@ -180,6 +207,39 @@ public class ProbeAnomalyAlertService
         var count = await open.CountAsync(ct);
         var newest = await open.OrderByDescending(a => a.OccurredAt).ThenBy(a => a.AlertId).Take(take).ToListAsync(ct);
         return new ProbeAnomalyFeed(count, newest.Select(a => ToDto(a)).ToList());
+    }
+
+    /// <summary>
+    /// The deployed model's accuracy report. Training figures come from the artifact; review counts are the model's own
+    /// alerts (model-outlier, raised while this artifact was in use) in the viewer's scope.
+    /// </summary>
+    public async Task<ProbeModelReport> ModelReportAsync(ProbeScope scope, ProbeIsolationForest? model, string? problem, CancellationToken ct = default)
+    {
+        if (model is null) return new ProbeModelReport { Deployed = false, Problem = problem ?? "No model artifact is deployed." };
+
+        var artifactId = model.ArtifactId;
+        var byStatus = await InScope(_db.ProbeAnomalyAlerts.AsNoTracking(), scope)
+            .Where(a => a.Kind == "sale" && a.ModelArtifactId == artifactId && a.DedupKey.Contains("model-outlier"))
+            .GroupBy(a => a.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+        int Count(string status) => byStatus.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
+
+        return new ProbeModelReport
+        {
+            Deployed = true,
+            ArtifactId = artifactId,
+            TrainedAt = model.TrainedAt,
+            TrainedUntil = model.TrainedUntil,
+            TrainingDays = model.TrainingDays,
+            Contamination = model.Contamination,
+            Channels = ProbeAnomalyEngine.Segments.Select(segment => model.Channels.TryGetValue(segment, out var channel)
+                    ? new ProbeModelChannel(segment, ProbeAnomalyEngine.SegmentLabel[segment], true, channel.TrainingOrders)
+                    : new ProbeModelChannel(segment, ProbeAnomalyEngine.SegmentLabel[segment], false, 0))
+                .ToList(),
+            Metrics = model.Metrics,
+            Reviews = new ProbeModelReviews(Count("New"), Count("Reviewed"), Count("Dismissed")),
+        };
     }
 
     private async Task<ProbeAnomalyLink?> LinkAsync(ProbeAnomalyAlert alert, ProbeScope scope, CancellationToken ct)

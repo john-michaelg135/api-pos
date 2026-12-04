@@ -153,6 +153,17 @@ public class ProbeController : ControllerBase
         return Ok(await _alerts.ListAsync(scope!, page, pageSize, status, HttpContext.RequestAborted));
     }
 
+    // GET api-pos/probe/anomaly-model?locationId= — the deployed Isolation Forest model's accuracy report.
+    // Training figures are the model's own; review counts follow the viewer's branches.
+    [HttpGet("anomaly-model")]
+    public async Task<IActionResult> GetAnomalyModel([FromServices] ProbeAnomalyModelStore models, [FromQuery] int? locationId = null)
+    {
+        var (_, scope, refused) = await ScopeAsync(locationId);
+        if (refused is not null) return refused;
+        var model = models.Current();
+        return Ok(await _alerts.ModelReportAsync(scope!, model, models.Problem, HttpContext.RequestAborted));
+    }
+
     // GET api-pos/probe/anomaly-alerts/{alertId}?locationId= — the stored explanation and evidence for one alert.
     [HttpGet("anomaly-alerts/{alertId}")]
     public async Task<IActionResult> GetAnomalyAlert(string alertId, [FromQuery] int? locationId = null)

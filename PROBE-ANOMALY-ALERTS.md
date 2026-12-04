@@ -67,6 +67,7 @@ is `Cache-Control: private, no-store`.
 | GET | `/api-pos/probe/anomaly-alerts?locationId=&page=1&pageSize=10&status=New` | Newest first, up to 50 a page. `status` is `New`, `Reviewed`, `Dismissed` or `All`. Returns `alerts`, `total`, `page`, `pageSize`, `totalPages`, `statusCounts` and `scan` (`lastSuccessAt`, `failing`, `historyReplayed`, `modelArtifactId`). |
 | GET | `/api-pos/probe/anomaly-alerts/{alertId}?locationId=` | One alert with `explanation`, `findings`, `figures`, `modelScore` and `link`. The link is set only when the order exists and the viewer may open its branch. |
 | PUT | `/api-pos/probe/anomaly-alerts/{alertId}/status` | Header `x-pos-probe-alert: 1`, body `{ locationId, status }`. The status is shared: everyone who sees the branch sees it. |
+| GET | `/api-pos/probe/anomaly-model?locationId=` | The model accuracy report Probe shows: `deployed` (and `problem` when not), `artifactId`, `trainedAt`, `trainedUntil`, `trainingDays`, `contamination`, every channel with `trained` and `trainingOrders`, the trainer's `metrics` (`precision`, `recall`, `f1`, `confusionMatrix` as [[normal kept, normal flagged], [unusual kept, unusual flagged]], `labelSource`), and `reviews`: the New, Reviewed and Dismissed counts of this model's own alerts in the viewer's branches. |
 
 An alert at a branch the viewer can't see answers **404 `Alert not found.`**, the same as an ID that doesn't exist.
 
