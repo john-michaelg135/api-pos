@@ -54,6 +54,18 @@ public sealed class ProbeModelClient : IProbeLanguageModel
 {
     public const string HttpClientName = "ProbeModels";
 
+    /// <summary>
+    /// Extra output room for models that think before answering (Groq's gpt-oss, Gemini 2.5 and later): their thinking
+    /// counts toward the output limit, so without this a long answer stops before its end.
+    /// </summary>
+    public const int ThinkingAllowance = 1024;
+
+    /// <summary>The output limit to send: the answer's own budget plus room for thinking.</summary>
+    public static int OutputLimit(int answerTokens) => answerTokens + ThinkingAllowance;
+
+    /// <summary>Groq's gpt-oss models accept reasoning_effort; "low" keeps their thinking short.</summary>
+    public static bool ThinksOnGroq(string model) => model.StartsWith("openai/gpt-oss", StringComparison.OrdinalIgnoreCase);
+
     private readonly IHttpClientFactory _http;
     private readonly ProbeOptions _options;
     private readonly ILogger<ProbeModelClient> _logger;
@@ -73,18 +85,7 @@ public sealed class ProbeModelClient : IProbeLanguageModel
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
                 {
-                    Content = JsonContent.Create(new
-                    {
-                        model = groqModel,
-                        temperature = 0,
-                        max_tokens = maxOutputTokens,
-                        response_format = new { type = "json_object" },
-                        messages = new object[]
-                        {
-                            new { role = "system", content = system },
-                            new { role = "user", content = prompt },
-                        },
-                    }),
+                    Content = JsonContent.Create(GroqBody(groqModel, system, prompt, maxOutputTokens)),
                 };
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
                 using var response = await client.SendAsync(request, token);
@@ -106,7 +107,7 @@ public sealed class ProbeModelClient : IProbeLanguageModel
                     {
                         systemInstruction = new { parts = new[] { new { text = system } } },
                         contents = new[] { new { role = "user", parts = new[] { new { text = prompt } } } },
-                        generationConfig = new { temperature = 0, maxOutputTokens, responseMimeType = "application/json" },
+                        generationConfig = new { temperature = 0, maxOutputTokens = OutputLimit(maxOutputTokens), responseMimeType = "application/json" },
                     }),
                 };
                 request.Headers.Add("x-goog-api-key", geminiKey);
@@ -119,6 +120,24 @@ public sealed class ProbeModelClient : IProbeLanguageModel
         }
 
         return null;
+    }
+
+    private static Dictionary<string, object?> GroqBody(string model, string system, string prompt, int maxOutputTokens)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["temperature"] = 0,
+            ["max_tokens"] = OutputLimit(maxOutputTokens),
+            ["response_format"] = new { type = "json_object" },
+            ["messages"] = new object[]
+            {
+                new { role = "system", content = system },
+                new { role = "user", content = prompt },
+            },
+        };
+        if (ThinksOnGroq(model)) body["reasoning_effort"] = "low";
+        return body;
     }
 
     /// <summary>What a provider's refusal usually means, for the server log. Never includes the response body.</summary>

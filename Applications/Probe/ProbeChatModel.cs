@@ -49,7 +49,8 @@ public interface IProbeChatModel
 /// <summary>
 /// Groq first, then Gemini, both through their OpenAI-compatible chat endpoints with streaming and tool calls, as
 /// CREOMS's advisor does (lib/ai/advisor.ts): a provider that fails before its first text falls through to the next,
-/// temperature 0.2, 900 output tokens, at most 5 rounds of look-ups, 45 seconds, no retries.
+/// temperature 0.2, 900 answer tokens (plus room for a thinking model's thinking), at most 5 rounds of look-ups,
+/// 45 seconds, no retries. An answer that hits the output limit ends as cut off, never as if it were complete.
 /// Never logs prompts, answers or provider error bodies.
 /// </summary>
 public sealed class ProbeChatModelClient : IProbeChatModel
@@ -180,9 +181,10 @@ public sealed class ProbeChatModelClient : IProbeChatModel
             ["model"] = provider.Model,
             ["messages"] = messages,
             ["temperature"] = 0.2,
-            ["max_tokens"] = MaxOutputTokens,
+            ["max_tokens"] = ProbeModelClient.OutputLimit(MaxOutputTokens),
             ["stream"] = true,
         };
+        if (provider.Name == "Groq" && ProbeModelClient.ThinksOnGroq(provider.Model)) body["reasoning_effort"] = "low";
         if (tools.Count > 0)
             body["tools"] = tools.Select(t => new { type = "function", function = new { name = t.Name, description = t.Description, parameters = t.Parameters } }).ToList();
 
@@ -204,7 +206,11 @@ public sealed class ProbeChatModelClient : IProbeChatModel
         try
         {
             while (await reader.NextAsync(cts.Token) is { } chunk)
+            {
                 if (chunk.Text is { Length: > 0 } text) yield return text;
+                // Out of room: the caller shows the answer as cut off rather than as finished.
+                if (chunk.Finish == "length") throw new InvalidOperationException("answer hit the output limit");
+            }
         }
         finally
         {
@@ -215,7 +221,7 @@ public sealed class ProbeChatModelClient : IProbeChatModel
     }
 
     public sealed record CallDelta(int Index, string? Id, string? Name, string Arguments);
-    public sealed record Chunk(string? Text, IReadOnlyList<CallDelta> Calls);
+    public sealed record Chunk(string? Text, IReadOnlyList<CallDelta> Calls, string? Finish = null);
 
     /// <summary>Reads an OpenAI-style server-sent event stream: "data: {json}" lines, ending at "data: [DONE]".</summary>
     public sealed class SseReader(Stream stream) : IDisposable
@@ -255,7 +261,9 @@ public sealed class ProbeChatModelClient : IProbeChatModel
             if (root.TryGetProperty("error", out _)) throw new InvalidOperationException("provider error event");
             if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return null;
             var choice = choices[0];
-            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object) return null;
+            var finish = choice.TryGetProperty("finish_reason", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null;
+            if (!choice.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
+                return finish is null ? null : new Chunk(null, [], finish);
             var text = delta.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
             var calls = new List<CallDelta>();
             if (delta.TryGetProperty("tool_calls", out var tc) && tc.ValueKind == JsonValueKind.Array)
@@ -277,7 +285,7 @@ public sealed class ProbeChatModelClient : IProbeChatModel
                     calls.Add(new CallDelta(index, id, name, args));
                 }
             }
-            return new Chunk(text, calls);
+            return new Chunk(text, calls, finish);
         }
 
         public void Dispose() => _reader.Dispose();

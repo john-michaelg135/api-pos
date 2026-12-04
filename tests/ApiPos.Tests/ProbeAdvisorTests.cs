@@ -381,6 +381,43 @@ public class ProbeAdvisorTests
     }
 
     [Fact]
+    public async Task A_thinking_model_gets_room_to_think_and_an_answer_that_runs_out_ends_as_cut_off()
+    {
+        string? body = null;
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            body = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(Sse(TextChunk("Request 4 jars"), new { choices = new[] { new { delta = new { }, finish_reason = "length" } } })),
+            };
+        });
+        var client = new ProbeChatModelClient(new StubHttpClientFactory(handler), new ProbeOptions { GroqApiKey = "g", GroqModel = "openai/gpt-oss-120b" }, NullLogger.For<ProbeChatModelClient>());
+
+        var answer = await client.StartAsync(new ProbeChatRequest { System = "s", Turns = [new("user", "restock?")] });
+
+        Assert.Contains("\"reasoning_effort\":\"low\"", body);
+        Assert.Contains($"\"max_tokens\":{ProbeChatModelClient.MaxOutputTokens + ProbeModelClient.ThinkingAllowance}", body);
+        Assert.Equal("Request 4 jars", answer!.First);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReadAll(answer));
+    }
+
+    [Fact]
+    public async Task Only_gpt_oss_on_Groq_is_asked_to_think_briefly()
+    {
+        string? body = null;
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            body = await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Sse(TextChunk("Hi."))) };
+        });
+        var client = new ProbeChatModelClient(new StubHttpClientFactory(handler), new ProbeOptions { GroqApiKey = "g", GroqModel = "qwen/qwen3.8-27b" }, NullLogger.For<ProbeChatModelClient>());
+
+        Assert.Equal("Hi.", await ReadAll((await client.StartAsync(new ProbeChatRequest { System = "s", Turns = [new("user", "hi")] }))!));
+        Assert.DoesNotContain("reasoning_effort", body);
+    }
+
+    [Fact]
     public async Task A_refused_model_is_logged_with_its_status_and_a_hint_but_never_the_body()
     {
         var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":\"model secret-echo\"}") }));
