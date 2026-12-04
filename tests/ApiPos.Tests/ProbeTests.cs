@@ -306,6 +306,19 @@ public class ProbeTests
         Assert.Equal(10, latest.MinOrders);
     }
 
+    [Fact]
+    public void A_count_of_zero_says_out_of_stock_not_about_0_days()
+    {
+        var facts = Facts(orders: 30, b => b.Stock.Add(new ProbeStockFacts(Antipolo, "Antipolo", UbeJar, "Ube Jam Smooth", 0, 34, 2.4m, 0, [1])));
+
+        var card = ProbeRules.BuildInsights(facts).Single(i => i.Category == "stock");
+
+        Assert.Equal("Ube Jam Smooth is out of stock", card.Headline);
+        Assert.Equal("high", card.Priority);
+        Assert.DoesNotContain("0 days", string.Join(" ", card.Steps));
+        Assert.Equal("Ube Jam Smooth is out", ProbeRules.BuildStats(facts).StockWatch.Note);
+    }
+
     [Theory]
     [InlineData(null, 30)]
     [InlineData("", 30)]
