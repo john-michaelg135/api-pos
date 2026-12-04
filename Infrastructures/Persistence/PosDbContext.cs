@@ -656,7 +656,7 @@ public partial class PosDbContext : DbContext
             entity.HasIndex(e => new { e.Done, e.NextAttemptAt });
         });
 
-        // ── StartingCash (cashier's declared drawer cash, one per cashier/branch/day) ──
+        // ── StartingCash (the drawer's declared opening cash, one shift per branch/day) ──
         modelBuilder.Entity<StartingCash>(entity =>
         {
             entity.HasKey(e => e.Id);
@@ -676,7 +676,11 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.ChangeGivenAmount).HasColumnType("numeric(12,2)");
             entity.Property(e => e.AutoClosed).IsRequired();
 
-            entity.HasIndex(e => new { e.AuthUserId, e.CashierName, e.LocationId, e.BusinessDate }).IsUnique();
+            // One shared drawer per branch per business day (issue #42): whoever opens it, every
+            // cashier or manager who rings up sales at that branch that day sells into the same shift.
+            entity.HasIndex(e => new { e.LocationId, e.BusinessDate })
+                .IsUnique()
+                .HasDatabaseName(StartingCashIndexes.BranchDay);
             entity.HasIndex(e => e.BusinessDate);
 
             entity.HasOne(e => e.Location)
@@ -734,4 +738,10 @@ public static class GcashEvidenceIndexes
 public static class SalesReportSubmissionIndexes
 {
     public const string ConfirmationKey = "IX_SalesReportSubmissions_ConfirmationKey";
+}
+
+/// <summary>The constraint that keeps one starting-cash shift per branch and business day.</summary>
+public static class StartingCashIndexes
+{
+    public const string BranchDay = "IX_StartingCashEntries_LocationId_BusinessDate";
 }

@@ -239,26 +239,12 @@ public class StartingCashController : ControllerBase
 
         var today = Today();
 
-        // Proper location validation: Check if this branch location already has starting cash recorded for today
+        // One drawer per branch per business day (issue #42). A manager covering the register, or a
+        // second login on the same branch, joins the shift already open instead of adding a second float.
         var existing = await _db.StartingCashEntries
             .Include(s => s.Location)
             .FirstOrDefaultAsync(s => s.LocationId == loc.Value && s.BusinessDate == today);
-
-        if (existing != null)
-        {
-            // If the record exists and had "Unknown" name, heal it with the real name
-            if (existing.CashierName == "Unknown" && name != "Unknown")
-            {
-                existing.CashierName = name;
-                if (authUserId != "anonymous" && existing.AuthUserId == "anonymous")
-                {
-                    existing.AuthUserId = authUserId;
-                }
-                await _db.SaveChangesAsync();
-                return Ok(Map(existing));
-            }
-            return BadRequest($"Starting cash for {location.LocationName} was already recorded for today.");
-        }
+        if (existing != null) return await AlreadyOpenAsync(existing, authUserId, name, location.LocationName);
 
         var entry = new StartingCash
         {
@@ -272,12 +258,54 @@ public class StartingCashController : ControllerBase
         };
 
         _db.StartingCashEntries.Add(entry);
-        await _db.SaveChangesAsync();
+        try
+        {
+            await _db.SaveChangesAsync();
+        }
+        catch (DbUpdateException ex) when (IsBranchDayConflict(ex))
+        {
+            // Someone else opened this branch's shift a moment ago: theirs is the shift.
+            _db.Entry(entry).State = EntityState.Detached;
+            var winner = await _db.StartingCashEntries
+                .Include(s => s.Location)
+                .FirstAsync(s => s.LocationId == loc.Value && s.BusinessDate == today);
+            return await AlreadyOpenAsync(winner, authUserId, name, location.LocationName);
+        }
 
         await _audit.RecordAsync(StartingCashAudit.Opened(entry, location.LocationName));
 
         return Ok(Map(entry));
     }
+
+    /// <summary>
+    /// Today's shift for the branch is already open. An entry recorded as "Unknown" takes this
+    /// staff member's name; otherwise the caller gets 409 with the open shift, so the register
+    /// can carry on with it. The opening float is never changed.
+    /// </summary>
+    private async Task<IActionResult> AlreadyOpenAsync(StartingCash existing, string authUserId, string name, string? branch)
+    {
+        if (existing.CashierName == "Unknown" && name != "Unknown")
+        {
+            existing.CashierName = name;
+            if (authUserId != "anonymous" && existing.AuthUserId == "anonymous")
+                existing.AuthUserId = authUserId;
+            await _db.SaveChangesAsync();
+            return Ok(Map(existing));
+        }
+
+        return Conflict(new
+        {
+            message = $"Starting cash for {branch ?? "this branch"} was already recorded for today by {existing.CashierName}.",
+            entry = Map(existing),
+        });
+    }
+
+    private static bool IsBranchDayConflict(DbUpdateException ex) =>
+        ex.InnerException is Npgsql.PostgresException
+        {
+            SqlState: Npgsql.PostgresErrorCodes.UniqueViolation,
+            ConstraintName: StartingCashIndexes.BranchDay,
+        };
 
     [HttpPost("end-shift")]
     [RateLimit(WindowSeconds = 5, MaxRequests = 1, Message = "End shift is already being submitted. Please wait a moment.")]
