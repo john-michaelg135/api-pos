@@ -135,6 +135,9 @@ services:
       # The morning run's secret, shared with the GitHub workflow. The model keys are optional.
       - key: PROBE_CRON_SECRET
         sync: false
+      # Optional: completed sales a period needs before Probe makes cards (default 30). Lower only for a demo.
+      - key: PROBE_MIN_ORDERS
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: GROQ_MODEL

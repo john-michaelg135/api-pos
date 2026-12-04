@@ -87,8 +87,8 @@ public class ProbeTests
         return ids;
     }
 
-    private static ProbeInsightService Insights(PosHarness pos, IProbeLanguageModel? model = null) =>
-        new(pos.Db, new ProbeFactsLoader(pos.Db), model ?? new FakeModel(), pos.Audit, NullLogger.For<ProbeInsightService>());
+    private static ProbeInsightService Insights(PosHarness pos, IProbeLanguageModel? model = null, ProbeOptions? options = null) =>
+        new(pos.Db, new ProbeFactsLoader(pos.Db), model ?? new FakeModel(), pos.Audit, NullLogger.For<ProbeInsightService>(), options);
 
     private static ProbeFacts Facts(int orders = 30, Action<ProbeFactsBuilder>? build = null)
     {
@@ -287,6 +287,37 @@ public class ProbeTests
         Assert.Null(run.Model);
         Assert.Null(run.SentText);
         Assert.Equal("[]", run.Insights);
+    }
+
+    [Fact]
+    public async Task PROBE_MIN_ORDERS_lowers_the_minimum_for_a_demo()
+    {
+        using var pos = new PosHarness();
+        SeedCatalog(pos);
+        SeedEnoughSales(pos, count: 29);
+        pos.Db.Stocks.Add(new Stock { LocationId = Antipolo, VariationId = UbeJar, Quantity = 4, UpdatedAt = Now });
+        pos.Db.SaveChanges();
+        var options = new ProbeOptions { MinOrders = 10 };
+
+        var summary = await Insights(pos, new FakeModel(_ => null), options).RunScopeAsync(Branch(Antipolo), 7, Now);
+        var latest = await Insights(pos, options: options).LatestAsync(GeneralManager(), Branch(Antipolo), 7);
+
+        Assert.True(summary.EnoughData);
+        Assert.Equal(10, latest.MinOrders);
+    }
+
+    [Theory]
+    [InlineData(null, 30)]
+    [InlineData("", 30)]
+    [InlineData("10", 10)]
+    [InlineData(" 5 ", 5)]
+    [InlineData("0", 30)]
+    [InlineData("-3", 30)]
+    [InlineData("1001", 30)]
+    [InlineData("ten", 30)]
+    public void PROBE_MIN_ORDERS_accepts_only_1_to_1000(string? value, int expected)
+    {
+        Assert.Equal(expected, ProbeOptions.MinOrdersFrom(value));
     }
 
     [Fact]

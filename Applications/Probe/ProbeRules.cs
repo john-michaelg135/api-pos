@@ -55,7 +55,7 @@ public static class ProbeRules
 
     public const int MaxRecords = 10;
 
-    public static bool EnoughData(ProbeFacts facts) => facts.Orders >= MinOrders;
+    public static bool EnoughData(ProbeFacts facts, int minOrders = MinOrders) => facts.Orders >= minOrders;
 
     public static (string Confidence, string Reason) ConfidenceFor(int sample)
     {
@@ -64,10 +64,10 @@ public static class ProbeRules
         return ("low", $"Low because it rests on only {sample}; a few more or fewer would change it.");
     }
 
-    public static List<ProbeInsight> BuildInsights(ProbeFacts facts)
+    public static List<ProbeInsight> BuildInsights(ProbeFacts facts, int minOrders = MinOrders)
     {
         var output = new List<ProbeInsight>();
-        if (!EnoughData(facts)) return output;
+        if (!EnoughData(facts, minOrders)) return output;
         var when = facts.Days == 7 ? "this week" : "in the last 30 days";
         var before = Before(facts.Days);
         var scope = facts.Scope;
@@ -133,7 +133,7 @@ public static class ProbeRules
         if (scope.IsAll)
         {
             foreach (var b in facts.Branches
-                         .Where(b => b.PreviousOrders >= MinOrders && b.PreviousSales > 0 && Drop(b.Sales, b.PreviousSales) >= BranchDropShare)
+                         .Where(b => b.PreviousOrders >= minOrders && b.PreviousSales > 0 && Drop(b.Sales, b.PreviousSales) >= BranchDropShare)
                          .OrderByDescending(b => Drop(b.Sales, b.PreviousSales)).ThenBy(b => b.Name, StringComparer.Ordinal))
             {
                 var drop = Drop(b.Sales, b.PreviousSales);

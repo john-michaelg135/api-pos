@@ -15,6 +15,12 @@ public sealed class ProbeOptions
     public string? GeminiApiKey { get; init; }
     public string? GeminiModel { get; init; }
 
+    /// <summary>
+    /// Completed sales a period needs before Probe makes cards (PROBE_MIN_ORDERS, default 30). Lower it only to
+    /// demo with little data; below about 30 the comparisons rest on too few sales to trust.
+    /// </summary>
+    public int MinOrders { get; init; } = ProbeRules.MinOrders;
+
     public static ProbeOptions From(IConfiguration configuration) => new()
     {
         CronSecret = Blank(configuration["PROBE_CRON_SECRET"]),
@@ -22,7 +28,12 @@ public sealed class ProbeOptions
         GroqModel = Blank(configuration["GROQ_MODEL"]),
         GeminiApiKey = Blank(configuration["GEMINI_API_KEY"]) ?? Blank(configuration["GOOGLE_GENERATIVE_AI_API_KEY"]),
         GeminiModel = Blank(configuration["GEMINI_MODEL"]),
+        MinOrders = MinOrdersFrom(configuration["PROBE_MIN_ORDERS"]),
     };
+
+    /// <summary>A whole number from 1 to 1000; anything else keeps the default.</summary>
+    public static int MinOrdersFrom(string? value) =>
+        int.TryParse(value?.Trim(), out var n) && n is >= 1 and <= 1000 ? n : ProbeRules.MinOrders;
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

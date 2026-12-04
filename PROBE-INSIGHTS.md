@@ -36,7 +36,7 @@ All need the session and a Probe Role, and answer `Cache-Control: private, no-st
 
 Fixed constants in `Applications/Probe/ProbeRules.cs` and `ProbeUnusualActivityService.cs`; there is no setting.
 
-**Insights** (per branch, and for all branches together). None with fewer than 30 completed sales in the period.
+**Insights** (per branch, and for all branches together). None with fewer than 30 completed sales in the period. Set `PROBE_MIN_ORDERS` (1 to 1000) on the server to change that number, for example to demo with little data; it applies from the next run. Each period covers whole Philippine days and ends at midnight before the run, so today's sales count from tomorrow's run.
 
 | Card | Fires when |
 |---|---|

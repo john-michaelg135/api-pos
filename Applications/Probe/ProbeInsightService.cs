@@ -53,6 +53,8 @@ public sealed class ProbeInsightsDto
     public int? LocationId { get; init; }
     public string ScopeName { get; init; } = string.Empty;
     public int Days { get; init; }
+    /// <summary>Completed sales a period needs before Probe makes cards (PROBE_MIN_ORDERS, default 30).</summary>
+    public int MinOrders { get; init; } = ProbeRules.MinOrders;
     /// <summary>Null before the first morning run for this scope.</summary>
     public ProbeRunDto? Run { get; init; }
     public Dictionary<string, bool> Answers { get; init; } = new();
@@ -87,9 +89,12 @@ public sealed class ProbeInsightService
     private readonly IProbeLanguageModel _model;
     private readonly IAuditLogService _audit;
     private readonly ILogger<ProbeInsightService> _logger;
+    private readonly int _minOrders;
 
-    public ProbeInsightService(PosDbContext db, ProbeFactsLoader facts, IProbeLanguageModel model, IAuditLogService audit, ILogger<ProbeInsightService> logger)
+    public ProbeInsightService(PosDbContext db, ProbeFactsLoader facts, IProbeLanguageModel model, IAuditLogService audit, ILogger<ProbeInsightService> logger,
+        ProbeOptions? options = null)
     {
+        _minOrders = options?.MinOrders ?? ProbeRules.MinOrders;
         _db = db;
         _facts = facts;
         _model = model;
@@ -149,9 +154,9 @@ public sealed class ProbeInsightService
     public async Task<RunSummary> RunScopeAsync(ProbeScope scope, int days, DateTime nowUtc, CancellationToken ct = default)
     {
         var facts = await _facts.LoadAsync(scope, days, nowUtc, ct);
-        var insights = ProbeRules.BuildInsights(facts);
+        var insights = ProbeRules.BuildInsights(facts, _minOrders);
         var stats = ProbeRules.BuildStats(facts);
-        var enough = ProbeRules.EnoughData(facts);
+        var enough = ProbeRules.EnoughData(facts, _minOrders);
         string? summary = null, model = null, sent = null;
 
         if (enough)
@@ -303,7 +308,7 @@ public sealed class ProbeInsightService
     public async Task<ProbeInsightsDto> LatestAsync(ProbeViewer viewer, ProbeScope scope, int days, CancellationToken ct = default)
     {
         var row = await LatestRowAsync(scope, days, ct);
-        if (row is null) return new ProbeInsightsDto { LocationId = scope.LocationId, ScopeName = scope.Name, Days = days };
+        if (row is null) return new ProbeInsightsDto { LocationId = scope.LocationId, ScopeName = scope.Name, Days = days, MinOrders = _minOrders };
 
         var run = ToDto(row);
         var dismissed = (await _db.ProbeInsightDismissals.AsNoTracking().Where(d => d.StaffId == viewer.StaffId).ToListAsync(ct))
@@ -320,6 +325,7 @@ public sealed class ProbeInsightService
             LocationId = scope.LocationId,
             ScopeName = scope.Name,
             Days = days,
+            MinOrders = _minOrders,
             Run = new ProbeRunDto
             {
                 Id = run.Id, Days = run.Days, CreatedAt = run.CreatedAt, PeriodStart = run.PeriodStart, PeriodEnd = run.PeriodEnd,
