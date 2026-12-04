@@ -15,6 +15,19 @@ public sealed class PortalSessionMiddleware
     // Starting Cash belongs to no Module (the Role decides). The cash gate sits on the Sales Processing
     // page, so a session holding Sales Processing or Order Management proves who the cashier is.
     private const string StartingCashPath = "/api-pos/starting-cash";
+    // Probe (issue #39) belongs to no Module: the Role decides. Any POS Module the Portal confirms proves who
+    // the person is. The morning run is called by a scheduler with its own secret, outside the session.
+    private const string ProbePath = "/api-pos/probe";
+    private const string ProbeRunPath = "/api-pos/probe/insights/run";
+    private static readonly HashSet<string> ProbeRoles = new(StringComparer.Ordinal)
+    {
+        "Manager",
+        "POS Manager",
+        "General Manager",
+        "Admin",
+        "Super Admin",
+        "CEO",
+    };
     private const string DashboardModule = "Dashboard";
     private const string LocationManagementModule = "Location Management";
     private const string SalesProcessingModule = "Sales Processing";
@@ -127,8 +140,9 @@ public sealed class PortalSessionMiddleware
             !isMineRequest;
         var isNotificationsRequest = context.Request.Path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase);
         var isStartingCashRequest = context.Request.Path.StartsWithSegments(StartingCashPath, StringComparison.OrdinalIgnoreCase);
+        var isProbeRequest = context.Request.Path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase);
         // Modules tried in turn; a Module the Portal refuses is skipped and the next one tried.
-        var anyOfModules = isMineRequest || isDashboardRequest || isNotificationsRequest || isStartingCashRequest;
+        var anyOfModules = isMineRequest || isDashboardRequest || isNotificationsRequest || isStartingCashRequest || isProbeRequest;
         string[] modulesToValidate = isMineRequest
             ? [.. PosModules, LocationManagementModule]
             : isDashboardRequest
@@ -137,6 +151,8 @@ public sealed class PortalSessionMiddleware
             ? [OrderManagementModule, StockManagementModule]
             : isStartingCashRequest
             ? [SalesProcessingModule, OrderManagementModule]
+            : isProbeRequest
+            ? [.. PosModules, LocationManagementModule, DashboardModule]
             : [requiredModule];
         PortalValidationResponse? validation = null;
         var validatedModule = string.Empty;
@@ -255,7 +271,13 @@ public sealed class PortalSessionMiddleware
             return;
         }
 
-        if (!RoleMayUseModule(role, validatedModule))
+        if (isProbeRequest && !ProbeRoles.Contains(role))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Your Role cannot open Probe.");
+            return;
+        }
+
+        if (!isProbeRequest && !RoleMayUseModule(role, validatedModule))
         {
             await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Your POS role does not allow access to this module.");
             return;
@@ -308,6 +330,10 @@ public sealed class PortalSessionMiddleware
 
         if (path.StartsWithSegments(DashboardPath, StringComparison.OrdinalIgnoreCase))
             return DashboardModule;
+        if (path.Equals(ProbeRunPath, StringComparison.OrdinalIgnoreCase))
+            return null; // the scheduler's own secret; see ProbeRunController
+        if (path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase))
+            return SalesReportsModule; // validated against any POS Module; see InvokeAsync
         if (path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase))
             return OrderManagementModule; // validated against both bell Modules; see InvokeAsync
         if (path.StartsWithSegments("/api-pos/order-entry/orders/ecommerce", StringComparison.OrdinalIgnoreCase))

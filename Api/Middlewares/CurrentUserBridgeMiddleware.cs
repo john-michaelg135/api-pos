@@ -23,7 +23,8 @@ public class CurrentUserBridgeMiddleware
         "/swagger",
         "/health",
         "/hubs",
-        "/api-pos/webhooks/lalamove" // signed by Lalamove; see LalamoveWebhookController
+        "/api-pos/webhooks/lalamove", // signed by Lalamove; see LalamoveWebhookController
+        "/api-pos/probe/insights/run" // the scheduler's own secret; see ProbeRunController
     ];
 
     public CurrentUserBridgeMiddleware(RequestDelegate next, ILogger<CurrentUserBridgeMiddleware> logger)

@@ -1,0 +1,177 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Applications.Probe;
+
+/// <summary>Probe's settings: the morning-run secret and the model keys. All optional; without keys Probe still runs, unworded.</summary>
+public sealed class ProbeOptions
+{
+    public string? CronSecret { get; init; }
+    public string? GroqApiKey { get; init; }
+    public string? GroqModel { get; init; }
+    public string? GeminiApiKey { get; init; }
+    public string? GeminiModel { get; init; }
+
+    public static ProbeOptions From(IConfiguration configuration) => new()
+    {
+        CronSecret = Blank(configuration["PROBE_CRON_SECRET"]),
+        GroqApiKey = Blank(configuration["GROQ_API_KEY"]),
+        GroqModel = Blank(configuration["GROQ_MODEL"]),
+        GeminiApiKey = Blank(configuration["GEMINI_API_KEY"]) ?? Blank(configuration["GOOGLE_GENERATIVE_AI_API_KEY"]),
+        GeminiModel = Blank(configuration["GEMINI_MODEL"]),
+    };
+
+    private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}
+
+public sealed record ProbeModelReply(string Model, string Json);
+
+/// <summary>Asks a model for one JSON object. Null when no model is set up or none answered.</summary>
+public interface IProbeLanguageModel
+{
+    Task<ProbeModelReply?> AskAsync(string system, string prompt, int maxOutputTokens, TimeSpan timeout, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Groq first, then Gemini, one bounded try each at temperature 0, as in CREOMS (lib/ai/structured.ts).
+/// Never logs prompts, answers or provider error bodies.
+/// </summary>
+public sealed class ProbeModelClient : IProbeLanguageModel
+{
+    public const string HttpClientName = "ProbeModels";
+
+    private readonly IHttpClientFactory _http;
+    private readonly ProbeOptions _options;
+    private readonly ILogger<ProbeModelClient> _logger;
+
+    public ProbeModelClient(IHttpClientFactory http, ProbeOptions options, ILogger<ProbeModelClient> logger)
+    {
+        _http = http;
+        _options = options;
+        _logger = logger;
+    }
+
+    public async Task<ProbeModelReply?> AskAsync(string system, string prompt, int maxOutputTokens, TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (_options.GroqApiKey is { } groqKey && _options.GroqModel is { } groqModel)
+        {
+            var text = await TryAsync("Groq", timeout, ct, async (client, token) =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.groq.com/openai/v1/chat/completions")
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        model = groqModel,
+                        temperature = 0,
+                        max_tokens = maxOutputTokens,
+                        response_format = new { type = "json_object" },
+                        messages = new object[]
+                        {
+                            new { role = "system", content = system },
+                            new { role = "user", content = prompt },
+                        },
+                    }),
+                };
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
+                using var response = await client.SendAsync(request, token);
+                if (!response.IsSuccessStatusCode) return null;
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                return doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+            });
+            if (text is not null) return new ProbeModelReply(groqModel, text);
+        }
+
+        if (_options.GeminiApiKey is { } geminiKey && _options.GeminiModel is { } geminiModel)
+        {
+            var text = await TryAsync("Gemini", timeout, ct, async (client, token) =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post,
+                    $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(geminiModel)}:generateContent")
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        systemInstruction = new { parts = new[] { new { text = system } } },
+                        contents = new[] { new { role = "user", parts = new[] { new { text = prompt } } } },
+                        generationConfig = new { temperature = 0, maxOutputTokens, responseMimeType = "application/json" },
+                    }),
+                };
+                request.Headers.Add("x-goog-api-key", geminiKey);
+                using var response = await client.SendAsync(request, token);
+                if (!response.IsSuccessStatusCode) return null;
+                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+                return doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+            });
+            if (text is not null) return new ProbeModelReply(geminiModel, text);
+        }
+
+        return null;
+    }
+
+    private async Task<string?> TryAsync(string provider, TimeSpan timeout, CancellationToken ct, Func<HttpClient, CancellationToken, Task<string?>> call)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        try
+        {
+            var text = await call(_http.CreateClient(HttpClientName), cts.Token);
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Optional assistance being unavailable: the category only.
+            _logger.LogWarning("Probe could not get an answer from {Provider} ({ExceptionType}).", provider, ex.GetType().Name);
+            return null;
+        }
+    }
+}
+
+/// <summary>Masking and the number check, ported from CREOMS (features/tickets/ai-text.ts, unusual-activity-explain.ts).</summary>
+public static class ProbeText
+{
+    private static readonly Regex Email = new(@"[^\s@]+@[^\s@]+\.[^\s@]+", RegexOptions.Compiled);
+    private static readonly Regex Phone = new(@"\+?\d[\d\s()./\p{Pd}−​-‍⁠]{7,}\d", RegexOptions.Compiled);
+    private static readonly Regex Number = new(@"\d+(?:[.,]\d+)*", RegexOptions.Compiled);
+    private static readonly Regex Link = new(@"https?://|www\.|(?:^|\s)/[a-z]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly string[] Words =
+    [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+        "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty",
+        "seventy", "eighty", "ninety", "hundred",
+    ];
+
+    private static readonly Dictionary<string, string> WordValue = Words
+        .Select((w, i) => (w, value: i <= 20 ? i : i == 28 ? 100 : (i - 18) * 10))
+        .ToDictionary(x => x.w, x => x.value.ToString(), StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Regex Word = new($@"\b({string.Join("|", Words)})\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Masks the given private values, emails and phone-like numbers.</summary>
+    public static string Mask(string text, IEnumerable<string>? privateValues = null)
+    {
+        foreach (var value in (privateValues ?? []).Where(v => v.Trim().Length > 1).Distinct().OrderByDescending(v => v.Length))
+            text = Regex.Replace(text, $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(value.Trim())}(?![\p{{L}}\p{{N}}])", "[private]", RegexOptions.IgnoreCase);
+        return Phone.Replace(Email.Replace(text, "[email]"), "[number]");
+    }
+
+    private static string Norm(string n) => n.Replace(",", string.Empty);
+
+    /// <summary>True when the text quotes no number (in digits or words) and no link that the facts do not hold.</summary>
+    public static bool QuotesOnlyFacts(string text, string facts, IReadOnlyDictionary<string, int> numbers)
+    {
+        if (Link.IsMatch(text)) return false;
+        var held = new HashSet<string>(numbers.Values.Select(v => v.ToString()));
+        foreach (Match m in Number.Matches(facts)) held.Add(Norm(m.Value));
+        foreach (Match m in Word.Matches(facts)) held.Add(WordValue[m.Value]);
+        var quoted = Number.Matches(text).Select(m => Norm(m.Value))
+            .Concat(Word.Matches(text).Select(m => WordValue[m.Value]));
+        return quoted.All(held.Contains);
+    }
+}
