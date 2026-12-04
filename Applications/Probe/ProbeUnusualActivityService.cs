@@ -74,8 +74,8 @@ public sealed class ProbeUnusualActivityService
         string Branch(int id) => branches.GetValueOrDefault(id, $"Branch {id}");
         string At(int id) => all ? $" at {Branch(id)}" : string.Empty;
         var names = await _db.ProductVariations.AsNoTracking()
-            .Select(v => new { v.VariationId, Name = v.Product.ProductName + " " + v.VariationName })
-            .ToDictionaryAsync(v => v.VariationId, v => v.Name.Trim(), ct);
+            .Select(v => new { v.VariationId, v.Product.ProductName, v.VariationName })
+            .ToDictionaryAsync(v => v.VariationId, v => ProbeText.ProductName(v.ProductName, v.VariationName), ct);
         string Product(int id) => names.GetValueOrDefault(id, $"Variation {id}");
         var cards = new List<ProbeUnusualCard>();
 
@@ -92,7 +92,7 @@ public sealed class ProbeUnusualActivityService
             {
                 Key = $"refunds:{g.Key.LocationId}:{g.Key.VariationId}",
                 Rule = $"At least {RefundSpikeCount} refund requests for one product at one branch in the last {WindowDays} days.",
-                Headline = $"At least {RefundSpikeCount} Returns for {Product(g.Key.VariationId)} in the last {WindowDays} days{At(g.Key.LocationId)}",
+                Headline = $"{count} returns for {Product(g.Key.VariationId)} in the last {WindowDays} days{At(g.Key.LocationId)}",
                 LocationId = g.Key.LocationId,
                 Branch = Branch(g.Key.LocationId),
                 Numbers = new() { ["count"] = count, ["days"] = WindowDays },
