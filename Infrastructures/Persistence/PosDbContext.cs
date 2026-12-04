@@ -599,13 +599,10 @@ public partial class PosDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Id).UseIdentityByDefaultColumn();
             entity.Property(e => e.AuthUserId).IsRequired().HasMaxLength(100);
-            // Ticket #29: only the hash is written. PinHash is a concurrency token so the backfill
-            // never overwrites a PIN issued while it ran, and two replacements can't silently race.
-            entity.Property(e => e.PinHash).HasMaxLength(Applications.Services.ManagerPins.HashMaxLength).IsConcurrencyToken();
-            entity.Property(e => e.LegacyPinCode).HasMaxLength(20);
+            // Ticket #29: only a salted hash is stored. PinHash is a concurrency token so two
+            // replacements can't silently race.
+            entity.Property(e => e.PinHash).IsRequired().HasMaxLength(Applications.Services.ManagerPins.HashMaxLength).IsConcurrencyToken();
             entity.HasIndex(e => e.AuthUserId).IsUnique();
-            entity.ToTable(t => t.HasCheckConstraint(
-                "CK_PosUserPins_HasCredential", "\"PinHash\" IS NOT NULL OR \"LegacyPinCode\" IS NOT NULL"));
         });
 
         // ── Staff bell alerts and their Portal copies ──

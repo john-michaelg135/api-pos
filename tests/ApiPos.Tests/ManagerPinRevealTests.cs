@@ -123,7 +123,6 @@ public sealed class ManagerPinRevealTests
         var pin = IssuedPin(result);
         Assert.Matches("^[0-9]{6}$", pin);
         var stored = StoredPin(pos, "portal-user-42");
-        Assert.Null(stored.LegacyPinCode);
         Assert.NotEqual(pin, stored.PinHash);
         Assert.True(ManagerPins.Verify(stored, pin));
         // The response never carries the stored hash.

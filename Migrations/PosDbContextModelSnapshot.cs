@@ -667,12 +667,9 @@ namespace api_pos.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<string>("LegacyPinCode")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
                     b.Property<string>("PinHash")
                         .IsConcurrencyToken()
+                        .IsRequired()
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
@@ -684,10 +681,7 @@ namespace api_pos.Migrations
                     b.HasIndex("AuthUserId")
                         .IsUnique();
 
-                    b.ToTable("PosUserPins", t =>
-                        {
-                            t.HasCheckConstraint("CK_PosUserPins_HasCredential", "\"PinHash\" IS NOT NULL OR \"LegacyPinCode\" IS NOT NULL");
-                        });
+                    b.ToTable("PosUserPins");
                 });
 
             modelBuilder.Entity("Domains.Entities.PriceHistory", b =>

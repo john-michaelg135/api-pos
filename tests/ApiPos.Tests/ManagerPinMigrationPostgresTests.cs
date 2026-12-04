@@ -8,15 +8,15 @@ using Npgsql;
 namespace ApiPos.Tests;
 
 /// <summary>
-/// Ticket #29 against real Postgres: readable PINs from before the migration survive it and the
-/// backfill, leading zeros included, and afterwards the table holds only hashes.
+/// Ticket #29 against real Postgres: the readable PIN column is dropped only once every PIN has a
+/// hash, and hashed PINs survive the drop.
 /// Set POS_TEST_POSTGRES (e.g. <c>Host=localhost;Port=5432;Username=postgres;Password=...</c>);
 /// without it these tests return immediately.
 /// </summary>
 public class ManagerPinMigrationPostgresTests
 {
     private static readonly string? Server = Environment.GetEnvironmentVariable("POS_TEST_POSTGRES");
-    private const string BeforeHashing = "20261203213146_SalesReportSubmissions";
+    private const string HashedNotDropped = "20261203233452_HashManagerPins";
 
     private sealed class Scratch : IAsyncDisposable
     {
@@ -50,48 +50,60 @@ public class ManagerPinMigrationPostgresTests
     }
 
     [Fact]
-    public async Task Legacy_pins_survive_the_migration_and_only_hashes_remain()
+    public async Task The_drop_refuses_while_a_readable_pin_remains_and_changes_nothing()
     {
         if (string.IsNullOrWhiteSpace(Server)) return;
         await using var scratch = new Scratch(Server);
 
         await using (var db = scratch.Context())
-            await db.GetService<IMigrator>().MigrateAsync(BeforeHashing);
+            await db.GetService<IMigrator>().MigrateAsync(HashedNotDropped);
 
-        // Written the way the pre-#29 app wrote them, including an inactive manager.
+        // A row the HashManagerPins backfill never reached.
         await scratch.ExecAsync("""
-            INSERT INTO "PosUserPins" ("AuthUserId", "PinCode", "CreatedAt", "UpdatedAt") VALUES
-              ('portal-a', '012345', now(), now()),
-              ('portal-b', '482913', now(), now()),
-              ('portal-inactive', '000777', now(), now());
+            INSERT INTO "PosUserPins" ("AuthUserId", "LegacyPinCode", "CreatedAt", "UpdatedAt") VALUES ('portal-a', '012345', now(), now());
+            """);
+
+        await using (var db = scratch.Context())
+        {
+            var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.MigrateAsync());
+            Assert.Contains("DropLegacyManagerPin", error.MessageText);
+            Assert.DoesNotContain("012345", error.MessageText);
+        }
+
+        // Rolled back: the column and its row are still there for the backfill.
+        await using (var db = scratch.Context())
+            Assert.Contains("20261204001956_DropLegacyManagerPin", await db.Database.GetPendingMigrationsAsync());
+        await scratch.ExecAsync("""SELECT "LegacyPinCode" FROM "PosUserPins";""");
+    }
+
+    [Fact]
+    public async Task Hashed_pins_survive_the_drop_and_only_hashes_can_be_stored()
+    {
+        if (string.IsNullOrWhiteSpace(Server)) return;
+        await using var scratch = new Scratch(Server);
+
+        await using (var db = scratch.Context())
+            await db.GetService<IMigrator>().MigrateAsync(HashedNotDropped);
+
+        var hash = ManagerPins.Hash("012345");
+        await scratch.ExecAsync($"""
+            INSERT INTO "PosUserPins" ("AuthUserId", "PinHash", "CreatedAt", "UpdatedAt") VALUES ('portal-a', '{hash}', now(), now());
             """);
 
         await using (var db = scratch.Context())
             await db.Database.MigrateAsync();
 
-        // An older app instance can no longer store a readable PIN.
+        await using (var db = scratch.Context())
+        {
+            var row = await db.PosUserPins.AsNoTracking().SingleAsync();
+            Assert.True(ManagerPins.Verify(row, "012345"));
+            Assert.False(ManagerPins.Verify(row, "12345"));
+        }
+
+        // Neither the readable column nor a row without a hash can come back.
         await Assert.ThrowsAsync<PostgresException>(() => scratch.ExecAsync(
-            """INSERT INTO "PosUserPins" ("AuthUserId", "PinCode", "CreatedAt", "UpdatedAt") VALUES ('portal-old', '123456', now(), now());"""));
-        // Nor a row with no credential at all.
+            """INSERT INTO "PosUserPins" ("AuthUserId", "LegacyPinCode", "CreatedAt", "UpdatedAt") VALUES ('portal-old', '123456', now(), now());"""));
         await Assert.ThrowsAsync<PostgresException>(() => scratch.ExecAsync(
             """INSERT INTO "PosUserPins" ("AuthUserId", "CreatedAt", "UpdatedAt") VALUES ('portal-empty', now(), now());"""));
-
-        await using (var db = scratch.Context())
-        {
-            var result = await ManagerPinBackfill.RunAsync(db, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-            Assert.Equal(3, result.Converted);
-            Assert.True(result.Complete);
-        }
-
-        await using (var db = scratch.Context())
-        {
-            var rows = await db.PosUserPins.AsNoTracking().ToListAsync();
-            Assert.All(rows, r => Assert.Null(r.LegacyPinCode));
-            Assert.True(ManagerPins.Verify(rows.Single(r => r.AuthUserId == "portal-a"), "012345"));
-            Assert.False(ManagerPins.Verify(rows.Single(r => r.AuthUserId == "portal-a"), "12345"));
-            Assert.True(ManagerPins.Verify(rows.Single(r => r.AuthUserId == "portal-b"), "482913"));
-            Assert.True(ManagerPins.Verify(rows.Single(r => r.AuthUserId == "portal-inactive"), "000777"));
-            Assert.DoesNotContain(rows, r => r.PinHash!.Contains("012345") || r.PinHash.Contains("482913"));
-        }
     }
 }

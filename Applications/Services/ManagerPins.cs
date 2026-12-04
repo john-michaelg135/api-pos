@@ -1,10 +1,6 @@
 using System.Security.Cryptography;
-using System.Text;
 using Domains.Entities;
-using Infrastructures.Persistence;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 
 namespace Applications.Services;
 
@@ -29,10 +25,7 @@ public static class ManagerPins
     /// <summary>Hashes the exact PIN string (leading zeros included) with a fresh salt.</summary>
     public static string Hash(string pin) => Hasher.HashPassword(null!, pin);
 
-    /// <summary>
-    /// Checks a submitted PIN against this manager's stored credential. A row the backfill has not
-    /// reached yet still verifies against its legacy value, so approvals keep working mid-rollout.
-    /// </summary>
+    /// <summary>Checks a submitted PIN against this manager's stored hash.</summary>
     public static bool Verify(PosUserPin? stored, string? submitted)
     {
         if (stored is null || string.IsNullOrEmpty(submitted)) return false;
@@ -49,13 +42,6 @@ public static class ManagerPins
             }
         }
 
-        if (!string.IsNullOrEmpty(stored.LegacyPinCode))
-        {
-            return CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(stored.LegacyPinCode),
-                Encoding.UTF8.GetBytes(submitted));
-        }
-
         return false;
     }
 
@@ -65,76 +51,5 @@ public static class ManagerPins
         if (user is null) return null;
         if (!string.IsNullOrWhiteSpace(user.PortalUserId)) return user.PortalUserId;
         return user.Id != Guid.Empty ? user.Id.ToString() : null;
-    }
-}
-
-public sealed record ManagerPinBackfillResult(int Converted, int Skipped, int RemainingWithoutHash, int RemainingPlaintext)
-{
-    /// <summary>True once every stored PIN has a hash and no readable PIN is left.</summary>
-    public bool Complete => RemainingWithoutHash == 0 && RemainingPlaintext == 0;
-}
-
-/// <summary>
-/// Converts every legacy plaintext PIN into a hash, whether or not its manager ever signs in again.
-/// Each row is converted on its own, so an interrupted run simply resumes with the rows still left.
-/// The hash is computed only from the legacy column, which is cleared in the same update, so a hash
-/// is never hashed again. <see cref="PosUserPin.PinHash"/> is a concurrency token: if a new PIN was
-/// issued for the row in the meantime, the update matches nothing and the newer PIN is kept.
-/// Logs carry counts only, never PINs or hashes.
-/// </summary>
-public static class ManagerPinBackfill
-{
-    private const int BatchSize = 100;
-
-    public static async Task<ManagerPinBackfillResult> RunAsync(PosDbContext db, ILogger logger, CancellationToken cancellationToken = default)
-    {
-        var converted = 0;
-        var skipped = 0;
-        var lastId = 0;
-
-        while (true)
-        {
-            var batch = await db.PosUserPins
-                .Where(p => p.Id > lastId && p.PinHash == null && p.LegacyPinCode != null)
-                .OrderBy(p => p.Id)
-                .Take(BatchSize)
-                .ToListAsync(cancellationToken);
-            if (batch.Count == 0) break;
-
-            foreach (var row in batch)
-            {
-                row.PinHash = ManagerPins.Hash(row.LegacyPinCode!);
-                row.LegacyPinCode = null;
-                try
-                {
-                    await db.SaveChangesAsync(cancellationToken);
-                    converted++;
-                }
-                catch (DbUpdateConcurrencyException)
-                {
-                    // A replacement PIN was issued for this manager while we worked: keep that one.
-                    skipped++;
-                }
-                finally
-                {
-                    db.Entry(row).State = EntityState.Detached;
-                }
-            }
-
-            lastId = batch[^1].Id;
-        }
-
-        var remainingWithoutHash = await db.PosUserPins.CountAsync(p => p.PinHash == null, cancellationToken);
-        var remainingPlaintext = await db.PosUserPins.CountAsync(p => p.LegacyPinCode != null, cancellationToken);
-        var result = new ManagerPinBackfillResult(converted, skipped, remainingWithoutHash, remainingPlaintext);
-
-        if (result.Complete)
-            logger.LogInformation("Manager PIN backfill: {Converted} converted, {Skipped} already replaced; every PIN is hashed.", converted, skipped);
-        else
-            logger.LogWarning(
-                "Manager PIN backfill incomplete: {Converted} converted, {Skipped} skipped, {WithoutHash} without a hash, {Plaintext} still readable. It resumes on the next start.",
-                converted, skipped, remainingWithoutHash, remainingPlaintext);
-
-        return result;
     }
 }

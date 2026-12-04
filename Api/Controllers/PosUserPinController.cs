@@ -128,7 +128,6 @@ public class PosUserPinController : ControllerBase
             _db.PosUserPins.Add(userPin);
         }
         userPin.PinHash = ManagerPins.Hash(pinCode);
-        userPin.LegacyPinCode = null;
         userPin.UpdatedAt = now;
 
         try

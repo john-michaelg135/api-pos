@@ -351,17 +351,6 @@ using (var scope = app.Services.CreateScope())
         var appliedMigrations = await db.Database.GetAppliedMigrationsAsync();
         if (appliedMigrations.Any() && !pendingMigrations.Any())
         {
-            // Ticket #29: hash every remaining plaintext manager PIN before serving traffic.
-            // Resumable and non-fatal: approvals still verify unconverted rows meanwhile.
-            try
-            {
-                await Applications.Services.ManagerPinBackfill.RunAsync(db, startupLogger);
-            }
-            catch (Exception ex)
-            {
-                startupLogger.LogError("Manager PIN backfill stopped early ({Error}); it resumes on the next start.", ex.GetType().Name);
-            }
-
             await DbSeeder.SeedAsync(db);
         }
         else if (!appliedMigrations.Any())
