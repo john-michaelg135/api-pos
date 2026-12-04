@@ -57,6 +57,9 @@ public class OrderManagementResponseDto
     public List<OrderItemResponseDto> Items { get; set; } = new();
     public List<OrderStatusHistoryResponseDto> StatusHistory { get; set; } = new();
     public DeliveryConfirmationResponseDto? DeliveryConfirmation { get; set; }
+    // Issue #31: linked Lalamove booking and its last known courier status. Kept (and returned)
+    // when LALAMOVE_INTEGRATION is off, so switching it off loses nothing.
+    public OrderCourierTrackingDto? CourierTracking { get; set; }
     // Photo itself is at GET orders/{orderId}/refund-proof.
     public bool HasRefundProof { get; set; }
     // Saved, but file storage hasn't finished attaching the refund photo yet (retried automatically).

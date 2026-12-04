@@ -669,6 +669,11 @@ public class OrderManagementService : IOrderManagementService
         var orderIds = orders.Select(o => o.OrderId).ToList();
         if (orderIds.Count == 0) return;
 
+        // Issue #31: linked Lalamove booking and last known courier status (read from POS only, no provider call).
+        var courier = await Applications.CourierTracking.CourierTrackingService.LoadAsync(_db, orderIds);
+        foreach (var order in orders)
+            order.CourierTracking = courier.GetValueOrDefault(order.OrderId);
+
         // Flags only: photo bytes and signed addresses never go into lists.
         var withRefundProof = (await _db.OrderRefundProofs
             .AsNoTracking()
