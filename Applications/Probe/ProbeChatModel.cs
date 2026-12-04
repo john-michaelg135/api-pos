@@ -100,6 +100,13 @@ public sealed class ProbeChatModelClient : IProbeChatModel
                 cts.Dispose();
                 throw;
             }
+            catch (HttpRequestException ex) when (ex.StatusCode is { } status)
+            {
+                cts.Dispose();
+                // The status and what it usually means; never the provider's body, which can echo the prompt.
+                _logger.LogWarning("Copilot could not get an answer from {Provider}: HTTP {Status} ({Hint}).",
+                    provider.Name, (int)status, ProbeModelClient.Hint((int)status, provider.Name));
+            }
             catch (Exception ex)
             {
                 cts.Dispose();
@@ -187,7 +194,7 @@ public sealed class ProbeChatModelClient : IProbeChatModel
         {
             var status = (int)response.StatusCode;
             response.Dispose();
-            throw new HttpRequestException($"status {status}");
+            throw new HttpRequestException($"status {status}", null, (System.Net.HttpStatusCode)status);
         }
         return response;
     }

@@ -88,7 +88,7 @@ public sealed class ProbeModelClient : IProbeLanguageModel
                 };
                 request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", groqKey);
                 using var response = await client.SendAsync(request, token);
-                if (!response.IsSuccessStatusCode) return null;
+                if (!response.IsSuccessStatusCode) return Refused("Groq", response);
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
                 return doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
             });
@@ -111,13 +111,31 @@ public sealed class ProbeModelClient : IProbeLanguageModel
                 };
                 request.Headers.Add("x-goog-api-key", geminiKey);
                 using var response = await client.SendAsync(request, token);
-                if (!response.IsSuccessStatusCode) return null;
+                if (!response.IsSuccessStatusCode) return Refused("Gemini", response);
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
                 return doc.RootElement.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
             });
             if (text is not null) return new ProbeModelReply(geminiModel, text);
         }
 
+        return null;
+    }
+
+    /// <summary>What a provider's refusal usually means, for the server log. Never includes the response body.</summary>
+    public static string Hint(int status, string provider) => status switch
+    {
+        400 => "the request was refused; check the model supports this call",
+        401 or 403 => $"the key was rejected; check {provider.ToUpperInvariant()}_API_KEY",
+        404 => $"model not found; check {provider.ToUpperInvariant()}_MODEL is a model this key can use",
+        429 => "rate limit or free-tier quota reached; try again later",
+        >= 500 => "the provider had an error; try again later",
+        _ => "unexpected response",
+    };
+
+    private string? Refused(string provider, HttpResponseMessage response)
+    {
+        var status = (int)response.StatusCode;
+        _logger.LogWarning("Probe could not get an answer from {Provider}: HTTP {Status} ({Hint}).", provider, status, Hint(status, provider));
         return null;
     }
 

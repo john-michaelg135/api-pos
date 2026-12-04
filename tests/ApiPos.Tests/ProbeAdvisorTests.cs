@@ -381,6 +381,21 @@ public class ProbeAdvisorTests
     }
 
     [Fact]
+    public async Task A_refused_model_is_logged_with_its_status_and_a_hint_but_never_the_body()
+    {
+        var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"error\":\"model secret-echo\"}") }));
+        var logger = new ListLogger<ProbeChatModelClient>();
+        var client = new ProbeChatModelClient(new StubHttpClientFactory(handler), new ProbeOptions { GroqApiKey = "g", GroqModel = "typo" }, logger);
+
+        Assert.Null(await client.StartAsync(new ProbeChatRequest { System = "s", Turns = [new("user", "hi")] }));
+
+        var line = Assert.Single(logger.Messages);
+        Assert.Contains("HTTP 404", line);
+        Assert.Contains("GROQ_MODEL", line);
+        Assert.DoesNotContain("secret-echo", line);
+    }
+
+    [Fact]
     public async Task No_keys_means_not_configured_and_no_answer()
     {
         var client = new ProbeChatModelClient(new StubHttpClientFactory(StubHandler.Status(HttpStatusCode.OK)), new ProbeOptions(), NullLogger.For<ProbeChatModelClient>());
