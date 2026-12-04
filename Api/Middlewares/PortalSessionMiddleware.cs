@@ -12,6 +12,9 @@ public sealed class PortalSessionMiddleware
     private const string DashboardPath = "/api-pos/dashboard";
     // Staff bell: validated against every bell Module, so each viewer sees the alerts of the Modules they hold.
     private const string NotificationsPath = "/api-pos/notifications";
+    // Starting Cash belongs to no Module (the Role decides). The cash gate sits on the Sales Processing
+    // page, so a session holding Sales Processing or Order Management proves who the cashier is.
+    private const string StartingCashPath = "/api-pos/starting-cash";
     private const string DashboardModule = "Dashboard";
     private const string LocationManagementModule = "Location Management";
     private const string SalesProcessingModule = "Sales Processing";
@@ -123,12 +126,17 @@ public sealed class PortalSessionMiddleware
             context.Request.Path.StartsWithSegments(LocationsPath, StringComparison.OrdinalIgnoreCase) &&
             !isMineRequest;
         var isNotificationsRequest = context.Request.Path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase);
+        var isStartingCashRequest = context.Request.Path.StartsWithSegments(StartingCashPath, StringComparison.OrdinalIgnoreCase);
+        // Modules tried in turn; a Module the Portal refuses is skipped and the next one tried.
+        var anyOfModules = isMineRequest || isDashboardRequest || isNotificationsRequest || isStartingCashRequest;
         string[] modulesToValidate = isMineRequest
             ? [.. PosModules, LocationManagementModule]
             : isDashboardRequest
             ? [DashboardModule, .. PosModules]
             : isNotificationsRequest
             ? [OrderManagementModule, StockManagementModule]
+            : isStartingCashRequest
+            ? [SalesProcessingModule, OrderManagementModule]
             : [requiredModule];
         PortalValidationResponse? validation = null;
         var validatedModule = string.Empty;
@@ -148,7 +156,7 @@ public sealed class PortalSessionMiddleware
                 request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
 
                 using var response = await client.SendAsync(request, context.RequestAborted);
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden && (isMineRequest || isDashboardRequest || isNotificationsRequest))
+                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden && anyOfModules)
                 {
                     continue;
                 }
@@ -170,7 +178,7 @@ public sealed class PortalSessionMiddleware
 
                 if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 {
-                    await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "You do not have access to Location Management.");
+                    await WriteErrorAsync(context, StatusCodes.Status403Forbidden, $"You do not have access to {module}.");
                     return;
                 }
 
@@ -308,7 +316,7 @@ public sealed class PortalSessionMiddleware
             return SalesProcessingModule;
         if (path.StartsWithSegments("/api-pos/order-management", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWithSegments("/api-pos/refunds", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWithSegments("/api-pos/starting-cash", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWithSegments(StartingCashPath, StringComparison.OrdinalIgnoreCase) || // also Sales Processing; see InvokeAsync
             path.StartsWithSegments("/api-pos/user-pin", StringComparison.OrdinalIgnoreCase))
             return OrderManagementModule;
         // Pricing Configuration (the Senior/PWD discount rule) lives on the Product Management page.

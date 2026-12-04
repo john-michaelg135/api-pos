@@ -287,6 +287,46 @@ public class StaffAlertTests
     }
 
     [Fact]
+    public async Task A_void_rejected_three_times_cannot_be_requested_again()
+    {
+        using var w = new World();
+        for (var attempt = 1; attempt <= RequestRejectionLimit.MaxRequests; attempt++)
+        {
+            w.Pos.SignIn(Cashier);
+            await w.Orders.RequestVoidAsync(4821, $"Attempt {attempt}");
+            w.Pos.SignIn(Manager);
+            var rejected = await w.Orders.RejectVoidAsync(4821, rejectedBy: 0, reason: "No", pinCode: "2468");
+            Assert.Equal(attempt, rejected!.VoidRejections);
+        }
+
+        w.Pos.SignIn(Cashier);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => w.Orders.RequestVoidAsync(4821, "Attempt 4"));
+        Assert.Contains("3 void requests rejected", error.Message);
+        Assert.NotEqual("Void Requested", w.Pos.Db.Orders.Single(o => o.OrderId == 4821).OrderStatus);
+
+        // Void attempts don't use up refund attempts.
+        await w.RequestRefundAsync();
+        Assert.Equal("Refund Requested", w.Pos.Db.Orders.Single(o => o.OrderId == 4821).OrderStatus);
+    }
+
+    [Fact]
+    public async Task A_refund_rejected_three_times_cannot_be_requested_again()
+    {
+        using var w = new World();
+        for (var attempt = 1; attempt <= RequestRejectionLimit.MaxRequests; attempt++)
+        {
+            await w.RequestRefundAsync();
+            w.Pos.SignIn(Manager);
+            var rejected = await w.Orders.RejectRefundAsync(4821, rejectedBy: 0, reason: "Opened", pinCode: "2468");
+            Assert.Equal(attempt, rejected!.RefundRejections);
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => w.RequestRefundAsync());
+        Assert.Contains("3 refund requests rejected", error.Message);
+        Assert.Equal(3, w.Pos.Db.RefundRequests.Count(r => r.OrderId == 4821 && r.Status == "Rejected" && r.VariationId == 11));
+    }
+
+    [Fact]
     public async Task A_decision_with_an_unknown_requester_reaches_no_one()
     {
         using var w = new World();
