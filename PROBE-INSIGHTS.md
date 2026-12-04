@@ -1,7 +1,8 @@
-# Probe: AI insights and Unusual activity (issue #39)
+# Probe: AI insights and anomaly alerts (issue #39)
 
 Probe is a page in web-pos, under OVERVIEW after the Dashboard. It shows what changed at a branch in the last 7 or 30
-days, which products or requests need a look, and unusual activity happening now. It is ported from CREOMS AI insights
+days, which products or requests need a look, and anomaly alerts for sales, refunds and voids
+(issue #49, see `PROBE-ANOMALY-ALERTS.md`). It is ported from CREOMS AI insights
 (`fjdvm/epic-crms`, `docs/ai-insights.md`) with rules for POS data. **Suggestions only:** nothing in Probe changes an
 order, a refund, stock or a price.
 
@@ -27,14 +28,14 @@ All need the session and a Probe Role, and answer `Cache-Control: private, no-st
 | GET | `/api-pos/probe/insights?days=7&locationId=` | Newest stored run, minus the caller's dismissed cards, plus their answers. Never computes, never asks a model. |
 | GET | `/api-pos/probe/insights/evidence?days=&locationId=&key=` | The records behind a card, read now. |
 | POST | `/api-pos/probe/insights` | Header `x-pos-probe-insight: 1`, body `{ action: "dismiss" \| "feedback", days, locationId, key, helpful? }`. |
-| GET | `/api-pos/probe/unusual-activity?locationId=` | `{ cards, unavailable }`, worked out now, top 5 after dismissals. |
-| POST | `/api-pos/probe/unusual-activity` | Dismiss. Header `x-pos-probe-dismiss: 1`, body `{ locationId, key, numbers }`. |
-| POST | `/api-pos/probe/unusual-activity/explain` | Header `x-pos-probe-explain: 1`, body `{ locationId, key }`. |
+| GET | `/api-pos/probe/anomaly-alerts?locationId=&page=&pageSize=&status=` | Stored anomaly alerts, newest first. See `PROBE-ANOMALY-ALERTS.md`. |
+| GET | `/api-pos/probe/anomaly-alerts/{alertId}?locationId=` | One alert with its explanation and evidence. |
+| PUT | `/api-pos/probe/anomaly-alerts/{alertId}/status` | Header `x-pos-probe-alert: 1`, body `{ locationId, status }`. |
 | POST | `/api-pos/probe/insights/run` | The morning run. `Authorization: Bearer $PROBE_CRON_SECRET`; no session. |
 
 ## The rules
 
-Fixed constants in `Applications/Probe/ProbeRules.cs` and `ProbeUnusualActivityService.cs`; there is no setting.
+Fixed constants in `Applications/Probe/ProbeRules.cs`; there is no setting.
 
 **Insights** (per branch, and for all branches together). None with fewer than 30 completed sales in the period. Set `PROBE_MIN_ORDERS` (1 to 1000) on the server to change that number, for example to demo with little data; it applies from the next run. Each period covers whole Philippine days and ends at midnight before the run, so today's sales count from tomorrow's run.
 
@@ -47,25 +48,19 @@ Fixed constants in `Applications/Probe/ProbeRules.cs` and `ProbeUnusualActivityS
 | Losses | Approved losses and damage at selling price are 50%+ up and at least ₱500 (High at 2×). |
 | Discounts | The Senior/PWD discount share of gross sales rose 5+ points (Watch at 10+). |
 
-**Unusual activity** (worked out from current records on every request):
-
-| Card | Fires when |
-|---|---|
-| Returns for one product | 3+ refund requests (Pending or Approved) for one variation at one branch in the last 7 days. |
-| Requests waiting | More than 5 refund or void requests waiting at a branch, or the oldest waiting 24+ hours. |
-| Voids by one cashier | One cashier filed 3+ void requests in the last 7 days. |
-| Stock losses for one product | 3+ loss or damage records for one variation at one branch in the last 7 days. |
+**Anomaly alerts** replaced Unusual activity in issue #49: api-pos scans on a schedule, stores each alert with a shared
+review status, and the panel reads them. The checks are in `PROBE-ANOMALY-ALERTS.md`.
 
 ## The model
 
-The morning run asks one model per period and scope; Unusual activity asks once per alert and again only when a number
-grows. Groq first (`GROQ_API_KEY`, `GROQ_MODEL`), then Gemini (`GEMINI_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY`,
+The morning run asks one model per period and scope. Anomaly alerts never call a language model: their explanation is
+the checks' own text. Groq first (`GROQ_API_KEY`, `GROQ_MODEL`), then Gemini (`GEMINI_API_KEY` or `GOOGLE_GENERATIVE_AI_API_KEY`,
 `GEMINI_MODEL`), one try each at temperature 0. All optional: without them the cards show the rules' own next steps.
 
 - **Sent:** the period, the branch name, aggregate figures, and each card's own text and numbers, masked again.
 - **Never sent:** customer names, Senior/PWD names or IDs, cashier names, GCash references, or order numbers.
 - **Checked:** a sentence that quotes a number (in digits or words) not in its facts, or a link, is dropped.
-- **Kept for review:** what was sent, the system prompt and the model, on `ProbeInsightRuns` and `ProbeUnusualExplanations`.
+- **Kept for review:** what was sent, the system prompt and the model, on `ProbeInsightRuns`.
 
 ## Morning run
 
@@ -76,7 +71,8 @@ day replaces that day's rows.
 ## Tables
 
 Migration `AddProbeInsights` (additive): `ProbeInsightRuns`, `ProbeInsightDismissals`, `ProbeInsightFeedback`,
-`ProbeUnusualDismissals`, `ProbeUnusualExplanations`.
+`ProbeUnusualDismissals`, `ProbeUnusualExplanations` (the last two unused since issue #49, kept). Anomaly alerts:
+migration `AddProbeAnomalyAlerts`.
 
 ## Copilot (issue #46)
 
