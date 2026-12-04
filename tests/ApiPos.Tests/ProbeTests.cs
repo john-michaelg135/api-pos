@@ -343,6 +343,22 @@ public class ProbeTests
     }
 
     [Theory]
+    [InlineData("10 sold in the last 30 days, against 30 the 30 days before", "10 sold in the last 30 days, down from 30 in the previous 30 days")]
+    [InlineData("₱1,200 in completed sales this week, against ₱4,000 the week before", "₱1,200 in completed sales this week, down from ₱4,000 in the previous week")]
+    [InlineData("That is 9% of gross sales, against 4% the 30 days before.", "That is 9% of gross sales, up from 4% in the previous 30 days.")]
+    [InlineData("₱800 off ₱9,000 gross sales, up from 4% the week before", "₱800 off ₱9,000 gross sales, up from 4% in the previous week")]
+    [InlineData("From ₱500 the 30 days before; most were damaged", "From ₱500 in the previous 30 days; most were damaged")]
+    [InlineData("None the week before", "None in the previous week")]
+    [InlineData("+12% vs the 30 days before", "+12% vs the previous 30 days")]
+    [InlineData("Counted the same for the week before: 30.", "Counted the same for the previous week: 30.")]
+    [InlineData("Added up the 30 days before: ₱4,000 from 12 sales.", "Added up the previous 30 days: ₱4,000 from 12 sales.")]
+    [InlineData("10 sold in the last 30 days, down from 30 in the previous 30 days", "10 sold in the last 30 days, down from 30 in the previous 30 days")]
+    public void Runs_stored_before_the_wording_changed_read_the_new_way(string stored, string expected)
+    {
+        Assert.Equal(expected, ProbeText.TidyStoredWording(stored));
+    }
+
+    [Theory]
     [InlineData(null, 30)]
     [InlineData("", 30)]
     [InlineData("10", 10)]

@@ -213,6 +213,26 @@ public static class ProbeText
     public static string TidyStoredNames(string text) =>
         StoredVariation.Replace(text, m => $" ({ProductName(null, m.Value.Trim())})");
 
+    // Comparisons as runs stored before the wording changed wrote them: "against 30 the 30 days before", "None the week before".
+    private static readonly Regex StoredAgainst = new(@"against (\S+) the (30 days|week) before", RegexOptions.Compiled);
+    private static readonly Regex StoredLinked = new(@"(\bup from \S+|\bNone|₱[\d,]+) the (30 days|week) before", RegexOptions.Compiled);
+    private static readonly Regex StoredBare = new(@"\b(for|vs|with|up) the (30 days|week) before", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Text saved before the comparison wording changed, read the new way:
+    /// "10 sold in the last 30 days, against 30 the 30 days before" → "10 sold in the last 30 days, down from 30 in the previous 30 days".
+    /// A percentage compared this way only ever rose (the discount card), so it reads "up from"; a count or amount only fell.
+    /// </summary>
+    public static string TidyStoredWording(string text)
+    {
+        text = StoredAgainst.Replace(text, m => $"{(m.Groups[1].Value.EndsWith('%') ? "up from" : "down from")} {m.Groups[1].Value} in the previous {m.Groups[2].Value}");
+        text = StoredLinked.Replace(text, m => $"{m.Groups[1].Value} in the previous {m.Groups[2].Value}");
+        return StoredBare.Replace(text, m => $"{m.Groups[1].Value} the previous {m.Groups[2].Value}");
+    }
+
+    /// <summary>Everything a stored run needs tidied before it is shown: product names, then comparison wording.</summary>
+    public static string TidyStored(string text) => TidyStoredWording(TidyStoredNames(text));
+
     /// <summary>"250 G" → "250g"; "Pouch" → "pouch"; anything with more capitals (an acronym, a brand) stays as it is.</summary>
     private static string Plain(string part)
     {
