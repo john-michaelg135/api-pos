@@ -882,6 +882,192 @@ namespace api_pos.Migrations
                     b.ToTable("PriceHistories");
                 });
 
+            modelBuilder.Entity("Domains.Entities.ProbeInsightDismissal", b =>
+                {
+                    b.Property<string>("StaffId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("InsightKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("DismissedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Numbers")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("StaffName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("StaffId", "InsightKey");
+
+                    b.ToTable("ProbeInsightDismissals", (string)null);
+                });
+
+            modelBuilder.Entity("Domains.Entities.ProbeInsightFeedback", b =>
+                {
+                    b.Property<string>("StaffId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<long>("RunId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("InsightKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("AnsweredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Helpful")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("StaffName")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("StaffId", "RunId", "InsightKey");
+
+                    b.HasIndex("RunId");
+
+                    b.ToTable("ProbeInsightFeedback", (string)null);
+                });
+
+            modelBuilder.Entity("Domains.Entities.ProbeInsightRun", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("EnoughData")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Figures")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Insights")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<int>("Orders")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PeriodDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("PeriodEnd")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("PeriodStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("RunDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("ScopeLocationId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SentText")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Summary")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SummaryConfidence")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("SystemPrompt")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PeriodDays", "ScopeLocationId", "RunDay");
+
+                    b.HasIndex("RunDay", "PeriodDays", "ScopeLocationId")
+                        .IsUnique();
+
+                    b.ToTable("ProbeInsightRuns", (string)null);
+                });
+
+            modelBuilder.Entity("Domains.Entities.ProbeUnusualDismissal", b =>
+                {
+                    b.Property<string>("StaffId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("AlertKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("DismissedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Numbers")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("StaffId", "AlertKey");
+
+                    b.ToTable("ProbeUnusualDismissals", (string)null);
+                });
+
+            modelBuilder.Entity("Domains.Entities.ProbeUnusualExplanation", b =>
+                {
+                    b.Property<string>("AlertKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Numbers")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("SentText")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SystemPrompt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("WhatToDo")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("Why")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.HasKey("AlertKey");
+
+                    b.ToTable("ProbeUnusualExplanations", (string)null);
+                });
+
             modelBuilder.Entity("Domains.Entities.Product", b =>
                 {
                     b.Property<int>("ProductId")
@@ -2207,6 +2393,15 @@ namespace api_pos.Migrations
                         .IsRequired();
 
                     b.Navigation("ProductVariation");
+                });
+
+            modelBuilder.Entity("Domains.Entities.ProbeInsightFeedback", b =>
+                {
+                    b.HasOne("Domains.Entities.ProbeInsightRun", null)
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Domains.Entities.ProductPrice", b =>

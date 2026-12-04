@@ -241,6 +241,15 @@ builder.Services.AddSingleton<Applications.CourierTracking.ILalamoveClient, Lala
 builder.Services.AddScoped<Applications.CourierTracking.CourierTrackingService>();
 builder.Services.AddHostedService<Applications.CourierTracking.CourierReconciliationBackgroundService>();
 
+// Probe (issue #39): AI insights and Unusual activity. PROBE_CRON_SECRET guards the morning run; GROQ_* and
+// GEMINI_* are optional, and without them Probe stores its cards with the rules' own next steps.
+builder.Services.AddSingleton(Applications.Probe.ProbeOptions.From(builder.Configuration));
+builder.Services.AddHttpClient(Applications.Probe.ProbeModelClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(60));
+builder.Services.AddScoped<Applications.Probe.IProbeLanguageModel, Applications.Probe.ProbeModelClient>();
+builder.Services.AddScoped<Applications.Probe.ProbeFactsLoader>();
+builder.Services.AddScoped<Applications.Probe.ProbeInsightService>();
+builder.Services.AddScoped<Applications.Probe.ProbeUnusualActivityService>();
+
 // ── Database ──
 // Supports a single DATABASE_URL (Neon / Render managed Postgres, SSL enforced)
 // or the split POSTGRES_* vars for local docker. See ConnectionStringFactory.

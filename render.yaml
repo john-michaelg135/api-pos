@@ -131,6 +131,19 @@ services:
       - key: LALAMOVE_API_SECRET
         sync: false
 
+      # ── Probe (issue #39, PROBE-INSIGHTS.md) ──
+      # The morning run's secret, shared with the GitHub workflow. The model keys are optional.
+      - key: PROBE_CRON_SECRET
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+
       # ── Payments (Xendit) ──
       # Deferred: payment configuration is intentionally omitted from this
       # deployment. Add XENDIT_SECRET_KEY / XENDIT_PUBLIC_KEY / XENDIT_CALLBACK_TOKEN

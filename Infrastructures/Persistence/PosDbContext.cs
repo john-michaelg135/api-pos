@@ -13,6 +13,7 @@ public partial class PosDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
         ConfigureCourierBookings(modelBuilder);
+        ConfigureProbe(modelBuilder);
 
         // ── Product ──
         modelBuilder.Entity<Product>(entity =>
