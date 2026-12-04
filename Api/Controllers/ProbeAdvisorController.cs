@@ -144,6 +144,8 @@ public class ProbeAdvisorController : ControllerBase
         var aborted = HttpContext.RequestAborted;
         Response.StatusCode = StatusCodes.Status200OK;
         Response.ContentType = "application/x-ndjson; charset=utf-8";
+        // no-transform keeps proxies (the web-pos rewrite included) from compressing, which would hold the stream back.
+        Response.Headers.CacheControl = "private, no-store, no-transform";
         Response.Headers["X-Accel-Buffering"] = "no";
         HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
 
