@@ -320,6 +320,20 @@ public class ProbeTests
     }
 
     [Theory]
+    [InlineData("Ube Halaya Smooth", "UBH-SM-250|Pouch|250g", "Ube Halaya Smooth (250g pouch)")]
+    [InlineData("120 Mesh Ube Powder", "UHJ-250G-CONTAINER|Container|250 G", "120 Mesh Ube Powder (250g container)")]
+    [InlineData("Ube Halaya Tidbit", "UHT-SM-199|Pouch|99g", "Ube Halaya Tidbit (99g pouch)")]
+    [InlineData("Ube Jam", "Smooth 250g", "Ube Jam (smooth 250g)")]
+    [InlineData("Ube Jam", "", "Ube Jam")]
+    [InlineData("Ube Jam", "UBJ-01", "Ube Jam")]
+    [InlineData("Ube Jam", "Ube Jam", "Ube Jam")]
+    [InlineData("Ube Jam", "PET Jar", "Ube Jam (PET Jar)")]
+    public void Product_names_read_like_a_person_wrote_them(string product, string variation, string expected)
+    {
+        Assert.Equal(expected, ProbeText.ProductName(product, variation));
+    }
+
+    [Theory]
     [InlineData(null, 30)]
     [InlineData("", 30)]
     [InlineData("10", 10)]

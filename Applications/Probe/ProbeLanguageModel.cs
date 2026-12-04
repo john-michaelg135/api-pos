@@ -146,6 +146,33 @@ public sealed class ProbeModelClient : IProbeLanguageModel
 /// <summary>Masking and the number check, ported from CREOMS (features/tickets/ai-text.ts, unusual-activity-explain.ts).</summary>
 public static class ProbeText
 {
+    private static readonly Regex ProductCode = new(@"^[A-Z0-9]+(-[A-Z0-9]+)+$", RegexOptions.Compiled);
+    private static readonly Regex Size = new(@"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// A product as a person says it: "Ube Halaya Smooth (250g pouch)", never "Ube Halaya Smooth UBH-SM-250|Pouch|250g".
+    /// Variation names are stored as "CODE|Packaging|Size"; the product code is dropped, as on the Owner Dashboard.
+    /// </summary>
+    public static string ProductName(string? product, string? variation)
+    {
+        var name = (product ?? string.Empty).Trim();
+        var parts = (variation ?? string.Empty).Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(p => !ProductCode.IsMatch(p))
+            .ToList();
+        // "Packaging|Size" reads best as "250g pouch".
+        if (parts.Count == 2 && Size.Match(parts[1]) is { Success: true }) parts = [parts[1], parts[0]];
+        var detail = string.Join(" ", parts.Select(Plain));
+        if (detail.Length == 0 || string.Equals(detail, name, StringComparison.OrdinalIgnoreCase)) return name.Length > 0 ? name : detail;
+        return name.Length == 0 ? detail : $"{name} ({detail})";
+    }
+
+    /// <summary>"250 G" → "250g"; "Pouch" → "pouch"; anything with more capitals (an acronym, a brand) stays as it is.</summary>
+    private static string Plain(string part)
+    {
+        if (Size.Match(part) is { Success: true } size) return size.Groups[1].Value + size.Groups[2].Value.ToLowerInvariant();
+        return part.Skip(1).Any(char.IsUpper) ? part : part.ToLowerInvariant();
+    }
+
     private static readonly Regex Email = new(@"[^\s@]+@[^\s@]+\.[^\s@]+", RegexOptions.Compiled);
     private static readonly Regex Phone = new(@"\+?\d[\d\s()./\p{Pd}−​-‍⁠]{7,}\d", RegexOptions.Compiled);
     private static readonly Regex Number = new(@"\d+(?:[.,]\d+)*", RegexOptions.Compiled);

@@ -60,7 +60,8 @@ public sealed class ProbeInsightsDto
     public Dictionary<string, bool> Answers { get; init; } = new();
 }
 
-public sealed record ProbeEvidenceRecord(string Type, int Id, string Label, string Detail, string Status, string Href);
+/// <summary>One record behind a card. At is when it happened (UTC), so the drawer can date it.</summary>
+public sealed record ProbeEvidenceRecord(string Type, int Id, string Label, string Detail, string Status, string Href, DateTime? At = null);
 
 public sealed record ProbeResult(bool Ok, string? Reason = null)
 {
@@ -413,7 +414,7 @@ public sealed class ProbeInsightService
         var adjustmentIds = Ids("adjustment");
 
         var orders = await db.Orders.AsNoTracking().Where(o => orderIds.Contains(o.OrderId))
-            .Select(o => new { o.OrderId, o.OrderNumber, Branch = o.Location != null ? o.Location.LocationName : null, o.OrderStatus, o.TotalAmount, o.SubmittedBy })
+            .Select(o => new { o.OrderId, o.OrderNumber, Branch = o.Location != null ? o.Location.LocationName : null, o.OrderStatus, o.TotalAmount, o.SubmittedBy, o.CreatedAt })
             .ToListAsync(ct);
         var cashierIds = orders.Where(o => o.SubmittedBy.HasValue).Select(o => o.SubmittedBy!.Value).Distinct().ToList();
         var cashiers = await db.PosStaffUsers.AsNoTracking().Where(s => cashierIds.Contains(s.Id))
@@ -422,9 +423,10 @@ public sealed class ProbeInsightService
         var refunds = await db.RefundRequests.AsNoTracking().Where(r => refundIds.Contains(r.RefundRequestId))
             .Select(r => new
             {
-                r.RefundRequestId, r.OrderId, r.QuantityToReturn, r.Status, r.RefundAmount, r.Reason,
+                r.RefundRequestId, r.OrderId, r.QuantityToReturn, r.Status, r.RefundAmount, r.Reason, r.CreatedAt,
                 OrderNumber = db.Orders.Where(o => o.OrderId == r.OrderId).Select(o => o.OrderNumber).FirstOrDefault(),
-                Product = r.Variation != null ? r.Variation.Product.ProductName + " " + r.Variation.VariationName : null,
+                ProductName = r.Variation != null ? r.Variation.Product.ProductName : null,
+                VariationName = r.Variation != null ? r.Variation.VariationName : null,
             })
             .ToListAsync(ct);
 
@@ -432,7 +434,8 @@ public sealed class ProbeInsightService
             .Select(a => new
             {
                 a.AdjustmentId, a.Quantity, a.LossReason, a.AdjustmentType, a.Status, a.CreatedAt,
-                Product = a.Variation != null ? a.Variation.Product.ProductName + " " + a.Variation.VariationName : null,
+                ProductName = a.Variation != null ? a.Variation.Product.ProductName : null,
+                VariationName = a.Variation != null ? a.Variation.VariationName : null,
                 Branch = a.Location != null ? a.Location.LocationName : null,
             })
             .ToListAsync(ct);
@@ -442,15 +445,17 @@ public sealed class ProbeInsightService
         foreach (var o in orders)
             byKey[$"order:{o.OrderId}"] = new ProbeEvidenceRecord("order", o.OrderId, $"Order {o.OrderNumber}",
                 Join(o.Branch, o.SubmittedBy is { } c && cashiers.TryGetValue(c, out var cashier) ? $"Cashier: {cashier}" : null, ProbeRules.Peso(o.TotalAmount)),
-                o.OrderStatus, $"/order-management?orderId={o.OrderId}");
+                o.OrderStatus, $"/order-management?orderId={o.OrderId}", o.CreatedAt);
         foreach (var r in refunds)
             byKey[$"refund:{r.RefundRequestId}"] = new ProbeEvidenceRecord("refund", r.RefundRequestId, $"Return #{r.RefundRequestId}",
-                Join(r.OrderNumber is null ? null : $"Order {r.OrderNumber}", r.Product, $"{r.QuantityToReturn} returned", r.Reason),
-                r.Status, $"/order-management?orderId={r.OrderId}");
+                Join(r.OrderNumber is null ? null : $"Order {r.OrderNumber}", r.ProductName is null ? null : ProbeText.ProductName(r.ProductName, r.VariationName),
+                    $"{r.QuantityToReturn} returned", r.Reason),
+                r.Status, $"/order-management?orderId={r.OrderId}", r.CreatedAt);
         foreach (var a in adjustments)
             byKey[$"adjustment:{a.AdjustmentId}"] = new ProbeEvidenceRecord("adjustment", a.AdjustmentId, $"Stock loss #{a.AdjustmentId}",
-                Join(a.Branch, a.Product, $"{Math.Abs(a.Quantity)} units", a.LossReason ?? a.AdjustmentType),
-                a.Status, "/stock-management?tab=losses");
+                Join(a.Branch, a.ProductName is null ? null : ProbeText.ProductName(a.ProductName, a.VariationName),
+                    $"{Math.Abs(a.Quantity)} {(Math.Abs(a.Quantity) == 1 ? "unit" : "units")}", a.LossReason ?? a.AdjustmentType),
+                a.Status, "/stock-management?tab=losses", a.CreatedAt);
 
         return refs.Select(r => byKey.GetValueOrDefault($"{r.Type}:{r.Id}")).OfType<ProbeEvidenceRecord>().ToList();
     }

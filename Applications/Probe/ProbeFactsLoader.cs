@@ -42,7 +42,7 @@ public sealed class ProbeFactsLoader
 
         var names = await _db.ProductVariations.AsNoTracking()
             .Select(v => new { v.VariationId, v.VariationName, v.Product.ProductName })
-            .ToDictionaryAsync(v => v.VariationId, v => $"{v.ProductName} {v.VariationName}".Trim(), ct);
+            .ToDictionaryAsync(v => v.VariationId, v => ProbeText.ProductName(v.ProductName, v.VariationName), ct);
         string Name(int id) => names.TryGetValue(id, out var n) ? n : $"Variation {id}";
 
         var branches = await _db.Locations.AsNoTracking()
