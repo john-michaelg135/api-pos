@@ -249,6 +249,10 @@ builder.Services.AddScoped<Applications.Probe.IProbeLanguageModel, Applications.
 builder.Services.AddScoped<Applications.Probe.ProbeFactsLoader>();
 builder.Services.AddScoped<Applications.Probe.ProbeInsightService>();
 builder.Services.AddScoped<Applications.Probe.ProbeUnusualActivityService>();
+// Copilot (issue #46): the same GROQ_* / GEMINI_* keys, streamed through their OpenAI-compatible endpoints.
+builder.Services.AddScoped<Applications.Probe.IProbeChatModel, Applications.Probe.ProbeChatModelClient>();
+builder.Services.AddScoped<Applications.Probe.ProbeRestockForecast>();
+builder.Services.AddScoped<Applications.Probe.ProbeAdvisorService>();
 
 // ── Database ──
 // Supports a single DATABASE_URL (Neon / Render managed Postgres, SSL enforced)
