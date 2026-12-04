@@ -38,6 +38,10 @@ public readonly record struct ShiftCashTotals(
 /// less any change the customer let the store keep. Sales recorded without a tender (older orders)
 /// count as paid exactly, with no change.</item>
 /// <item>Refunds only come out of the drawer when the order was paid in cash.</item>
+/// <item>A branch has one shift (one drawer) per business day, so every sale at the branch counts once,
+/// whoever rang it up: the cashier, or a manager covering the register (issue #42). Who rang up each
+/// sale stays on the order.</item>
+/// <item>A shift never counts past the end of its business day.</item>
 /// </list>
 /// </summary>
 public static class ShiftCashCalculator
@@ -66,7 +70,11 @@ public static class ShiftCashCalculator
                         e."Id",
                         e."LocationId",
                         (e."BusinessDate"::timestamp AT TIME ZONE 'Asia/Manila') AS "Start",
-                        COALESCE(e."EndShiftAt", @asOf) AS "Cutoff"
+                        -- Never past the business day: the next day's sales belong to the next day's shift,
+                        -- even while this one is still open (not yet auto-closed).
+                        LEAST(
+                            COALESCE(e."EndShiftAt", @asOf),
+                            ((e."BusinessDate" + 1)::timestamp AT TIME ZONE 'Asia/Manila')) AS "Cutoff"
                     FROM public."StartingCashEntries" e
                     WHERE e."Id" = ANY(@entryIds)
                 ),
@@ -125,7 +133,11 @@ public static class ShiftCashCalculator
                     s."Id",
                     COALESCE((SELECT SUM(r."Amount") FROM received r WHERE r."EntryId" = s."Id" AND r."IsCash"), 0) AS "CashSales",
                     COALESCE((
-                        SELECT SUM(item."UnitPrice" * refund."QuantityToReturn")
+                        -- The amount handed back (a Senior/PWD unit refunds its discounted price).
+                        SELECT SUM(CASE
+                            WHEN refund."RefundAmount" > 0 THEN refund."RefundAmount"
+                            ELSE item."UnitPrice" * refund."QuantityToReturn"
+                        END)
                         FROM public."RefundRequests" refund
                         JOIN public."OrderItems" item
                           ON item."OrderId" = refund."OrderId"

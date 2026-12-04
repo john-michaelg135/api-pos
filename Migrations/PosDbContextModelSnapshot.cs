@@ -1742,10 +1742,9 @@ namespace api_pos.Migrations
 
                     b.HasIndex("BusinessDate");
 
-                    b.HasIndex("LocationId");
-
-                    b.HasIndex("AuthUserId", "CashierName", "LocationId", "BusinessDate")
-                        .IsUnique();
+                    b.HasIndex("LocationId", "BusinessDate")
+                        .IsUnique()
+                        .HasDatabaseName("IX_StartingCashEntries_LocationId_BusinessDate");
 
                     b.ToTable("StartingCashEntries");
                 });
