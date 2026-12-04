@@ -12,6 +12,7 @@ public partial class PosDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        ConfigureCourierBookings(modelBuilder);
 
         // ── Product ──
         modelBuilder.Entity<Product>(entity =>
@@ -715,6 +716,9 @@ public partial class PosDbContext : DbContext
     public DbSet<SeniorPwdDiscountSetting> SeniorPwdDiscountSettings { get; set; }
     public DbSet<PosStaffUser> PosStaffUsers { get; set; }
     public DbSet<StartingCash> StartingCashEntries { get; set; }
+    public DbSet<CourierBooking> CourierBookings { get; set; }
+    public DbSet<CourierBookingReference> CourierBookingReferences { get; set; }
+    public DbSet<CourierBookingEvent> CourierBookingEvents { get; set; }
 }
 
 /// <summary>Constraint names the GCash save maps to a field-level refusal.</summary>

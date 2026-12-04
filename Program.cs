@@ -227,6 +227,20 @@ builder.Services.AddHttpClient(Applications.SalesReportSubmissions.AppsScriptMai
 builder.Services.AddSingleton<Applications.SalesReportSubmissions.IReportMailer, Applications.SalesReportSubmissions.AppsScriptMailer>();
 builder.Services.AddScoped<Applications.SalesReportSubmissions.SalesReportSubmissionService>();
 
+// Lalamove courier tracking for institutional shipments (issue #31). Off unless
+// LALAMOVE_INTEGRATION=true: then linked bookings are looked up, signed webhooks are applied and a
+// bounded reconciler catches missed updates. Off = no provider calls; staff use the tracking link.
+var lalamoveOptions = Applications.CourierTracking.LalamoveOptions.FromEnvironment(Environment.GetEnvironmentVariable);
+builder.Services.AddSingleton(lalamoveOptions);
+builder.Services.AddHttpClient(LalamoveClient.HttpClientName, client =>
+{
+    // The per-call deadline comes from LalamoveOptions; this is only an outer bound.
+    client.Timeout = lalamoveOptions.Timeout + TimeSpan.FromSeconds(5);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddSingleton<Applications.CourierTracking.ILalamoveClient, LalamoveClient>();
+builder.Services.AddScoped<Applications.CourierTracking.CourierTrackingService>();
+builder.Services.AddHostedService<Applications.CourierTracking.CourierReconciliationBackgroundService>();
+
 // ── Database ──
 // Supports a single DATABASE_URL (Neon / Render managed Postgres, SSL enforced)
 // or the split POSTGRES_* vars for local docker. See ConnectionStringFactory.

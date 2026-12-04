@@ -22,7 +22,8 @@ public class CurrentUserBridgeMiddleware
         "/openapi",
         "/swagger",
         "/health",
-        "/hubs"
+        "/hubs",
+        "/api-pos/webhooks/lalamove" // signed by Lalamove; see LalamoveWebhookController
     ];
 
     public CurrentUserBridgeMiddleware(RequestDelegate next, ILogger<CurrentUserBridgeMiddleware> logger)

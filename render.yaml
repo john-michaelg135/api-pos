@@ -116,6 +116,21 @@ services:
       - key: SALES_REPORT_MAILER_SECRET
         sync: false
 
+      # ── Lalamove courier tracking (issue #31; see LALAMOVE-TRACKING.md) ──
+      # Keep false for the demo. Only "true" turns it on; missing or false = manual tracking link,
+      # no Lalamove credentials needed and no provider calls.
+      - key: LALAMOVE_INTEGRATION
+        value: "false"
+      # Needed only when LALAMOVE_INTEGRATION=true. sandbox (pk_test/sk_test keys) or production.
+      - key: LALAMOVE_ENVIRONMENT
+        value: sandbox
+      - key: LALAMOVE_MARKET
+        value: PH
+      - key: LALAMOVE_API_KEY
+        sync: false
+      - key: LALAMOVE_API_SECRET
+        sync: false
+
       # ── Payments (Xendit) ──
       # Deferred: payment configuration is intentionally omitted from this
       # deployment. Add XENDIT_SECRET_KEY / XENDIT_PUBLIC_KEY / XENDIT_CALLBACK_TOKEN
