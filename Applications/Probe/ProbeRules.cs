@@ -84,13 +84,17 @@ public static class ProbeRules
                 Priority = item.DaysLeft <= StockHighDays ? "high" : "watch",
                 Confidence = "high",
                 ConfidenceReason = "High because it comes from the branch's current stock count.",
-                Headline = $"{item.Name}{at} may run out in about {Plural(item.DaysLeft, "day")}",
+                Headline = item.Available <= 0
+                    ? $"{item.Name}{at} is out of stock"
+                    : $"{item.Name}{at} may run out in about {Plural(item.DaysLeft, "day")}",
                 BasedOn = $"{item.Available} left, selling about {Num(item.SoldPerDay)} a day over the last {StockLookbackDays} days",
                 Steps =
                 [
                     $"Counted the units of {item.Name} sold{at} in the last {StockLookbackDays} days: {item.UnitsSold}.",
                     $"That is about {Num(item.SoldPerDay)} a day.",
-                    $"The stock count shows {item.Available} left, which lasts about {Plural(item.DaysLeft, "day")} at that pace.",
+                    item.Available <= 0
+                        ? "The stock count shows none left, so it can't be sold until stock arrives."
+                        : $"The stock count shows {item.Available} left, which lasts about {Plural(item.DaysLeft, "day")} at that pace.",
                 ],
                 Numbers = new() { ["daysShort"] = StockDaysLeft - item.DaysLeft },
                 Records = item.OrderIds.Take(MaxRecords).Select(id => new ProbeRecordRef("order", id)).ToList(),
@@ -306,7 +310,7 @@ public static class ProbeRules
             Refunds = new ProbeStat(facts.Refunds.Requests, facts.Refunds.Sold > 0 ? $"{Pct((decimal)facts.Refunds.Refunded / facts.Refunds.Sold)}% of units sold" : "No sales yet", null),
             Losses = new ProbeStat(facts.Losses.Value, facts.Losses.PreviousValue > 0 || facts.Losses.Value > 0 ? $"{Peso(facts.Losses.PreviousValue)} {before}" : "None recorded",
                 facts.Losses.Value > facts.Losses.PreviousValue && facts.Losses.Value >= LossMinPesos ? "warn" : null),
-            StockWatch = new ProbeStat(stockWatch, firstStock is null ? "Nothing running low" : $"{firstStock.Name} in ~{Plural(firstStock.DaysLeft, "day")}", stockWatch > 0 ? "warn" : null),
+            StockWatch = new ProbeStat(stockWatch, firstStock is null ? "Nothing running low" : firstStock.Available <= 0 ? $"{firstStock.Name} is out" : $"{firstStock.Name} in ~{Plural(firstStock.DaysLeft, "day")}", stockWatch > 0 ? "warn" : null),
         };
     }
 
