@@ -2,9 +2,7 @@ using Api.Contracts.OrderManagement;
 using Api.Middlewares;
 using Applications.Services;
 using Domains.Entities;
-using Infrastructures.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace ApiPos.Tests;
 
@@ -44,134 +42,11 @@ public sealed class ManagerPinHashingTests
     }
 
     [Fact]
-    public void A_row_not_yet_backfilled_still_verifies_mid_rollout()
+    public void A_missing_or_malformed_hash_never_verifies()
     {
-        var legacy = new PosUserPin { LegacyPinCode = "004821" };
-
-        Assert.True(ManagerPins.Verify(legacy, "004821"));
-        Assert.False(ManagerPins.Verify(legacy, "4821"));
+        Assert.False(ManagerPins.Verify(null, "004821"));
         Assert.False(ManagerPins.Verify(new PosUserPin(), "004821"));
         Assert.False(ManagerPins.Verify(new PosUserPin { PinHash = "not-a-hash" }, "004821"));
-    }
-}
-
-public sealed class ManagerPinBackfillTests
-{
-    private static DbContextOptions<PosDbContext> Options(string name, params IInterceptor[] interceptors) =>
-        new DbContextOptionsBuilder<PosDbContext>().UseInMemoryDatabase(name).AddInterceptors(interceptors).Options;
-
-    private static readonly (string User, string Pin)[] Managers =
-    [
-        ("portal-a", "012345"),
-        ("portal-b", "482913"),
-        ("portal-inactive", "000777"),
-        ("portal-d", "900001"),
-        ("portal-e", "5555"),
-    ];
-
-    private static void SeedLegacy(string name)
-    {
-        using var db = new PosDbContext(Options(name));
-        foreach (var (user, pin) in Managers)
-            db.PosUserPins.Add(new PosUserPin { AuthUserId = user, LegacyPinCode = pin, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
-        db.SaveChanges();
-    }
-
-    /// <summary>Cancels the run right after the given number of saves, like a crash mid-backfill.</summary>
-    private sealed class StopAfter(int saves, CancellationTokenSource cts) : SaveChangesInterceptor
-    {
-        private int _done;
-        public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
-        {
-            if (++_done == saves) cts.Cancel();
-            return ValueTask.FromResult(result);
-        }
-    }
-
-    [Fact]
-    public async Task An_interrupted_backfill_resumes_and_every_original_pin_still_verifies()
-    {
-        var name = Guid.NewGuid().ToString();
-        SeedLegacy(name);
-
-        using var cts = new CancellationTokenSource();
-        await using (var first = new PosDbContext(Options(name, new StopAfter(2, cts))))
-        {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ManagerPinBackfill.RunAsync(first, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, cts.Token));
-        }
-
-        await using (var check = new PosDbContext(Options(name)))
-        {
-            Assert.Equal(2, await check.PosUserPins.CountAsync(p => p.PinHash != null));
-            Assert.Equal(3, await check.PosUserPins.CountAsync(p => p.LegacyPinCode != null));
-        }
-
-        Dictionary<string, string?> hashesAfterFirstRun;
-        await using (var check = new PosDbContext(Options(name)))
-            hashesAfterFirstRun = await check.PosUserPins.ToDictionaryAsync(p => p.AuthUserId, p => p.PinHash);
-
-        await using (var resume = new PosDbContext(Options(name)))
-        {
-            var result = await ManagerPinBackfill.RunAsync(resume, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-            Assert.Equal(3, result.Converted);
-            Assert.True(result.Complete);
-        }
-
-        // A third run finds nothing to do and never re-hashes a hash.
-        await using (var again = new PosDbContext(Options(name)))
-            Assert.Equal(0, (await ManagerPinBackfill.RunAsync(again, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)).Converted);
-
-        await using var db = new PosDbContext(Options(name));
-        var rows = await db.PosUserPins.ToListAsync();
-        Assert.Equal(Managers.Length, rows.Count);
-        foreach (var (user, pin) in Managers)
-        {
-            var row = Assert.Single(rows, r => r.AuthUserId == user);
-            Assert.Null(row.LegacyPinCode);
-            Assert.NotNull(row.PinHash);
-            Assert.True(ManagerPins.Verify(row, pin), $"{user} keeps its PIN");
-            if (hashesAfterFirstRun[user] is { } earlier) Assert.Equal(earlier, row.PinHash);
-        }
-        // Each PIN verifies only for its owner.
-        Assert.False(ManagerPins.Verify(rows.Single(r => r.AuthUserId == "portal-a"), "482913"));
-    }
-
-    /// <summary>Issues a replacement PIN for one row from another connection just before the backfill saves it.</summary>
-    private sealed class ReplaceDuringSave(string name, string user, string newPin) : SaveChangesInterceptor
-    {
-        private bool _done;
-        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
-        {
-            if (!_done)
-            {
-                _done = true;
-                await using var other = new PosDbContext(Options(name));
-                var row = await other.PosUserPins.SingleAsync(p => p.AuthUserId == user, cancellationToken);
-                row.PinHash = ManagerPins.Hash(newPin);
-                row.LegacyPinCode = null;
-                await other.SaveChangesAsync(cancellationToken);
-            }
-            return result;
-        }
-    }
-
-    [Fact]
-    public async Task A_pin_issued_while_the_backfill_runs_is_never_overwritten()
-    {
-        var name = Guid.NewGuid().ToString();
-        SeedLegacy(name);
-
-        await using (var db = new PosDbContext(Options(name, new ReplaceDuringSave(name, "portal-a", "246810"))))
-        {
-            var result = await ManagerPinBackfill.RunAsync(db, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-            Assert.Equal(1, result.Skipped);
-            Assert.True(result.Complete);
-        }
-
-        await using var check = new PosDbContext(Options(name));
-        var replaced = await check.PosUserPins.SingleAsync(p => p.AuthUserId == "portal-a");
-        Assert.True(ManagerPins.Verify(replaced, "246810"));
-        Assert.False(ManagerPins.Verify(replaced, "012345"));
     }
 }
 
@@ -185,7 +60,7 @@ public sealed class ManagerPinApprovalTests
     private const string MigratedPin = "012345";
     private const string OtherPin = "135790";
 
-    private static async Task<(PosHarness Pos, OrderManagementService Orders, string FreshPin)> SeedAsync()
+    private static Task<(PosHarness Pos, OrderManagementService Orders, string FreshPin)> SeedAsync()
     {
         var pos = new PosHarness();
         pos.Db.Locations.Add(new Location { LocationId = 8, LocationName = "Makati Branch", CreatedAt = DateTime.UtcNow });
@@ -198,14 +73,12 @@ public sealed class ManagerPinApprovalTests
             CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
         });
         pos.Db.OrderItems.Add(new OrderItem { OrderId = 4821, VariationId = 11, Quantity = 3, UnitPrice = 150m, Subtotal = 450m });
-        // One manager migrated from a readable PIN starting with zero; a third manager owns OtherPin.
-        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Migrated.PortalUserId!, LegacyPinCode = MigratedPin });
+        // One manager was migrated from a readable PIN starting with zero; a third manager owns OtherPin.
+        pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = Migrated.PortalUserId!, PinHash = ManagerPins.Hash(MigratedPin) });
         pos.Db.PosUserPins.Add(new PosUserPin { AuthUserId = "portal-user-44", PinHash = ManagerPins.Hash(OtherPin) });
         foreach (var user in new[] { Cashier, Migrated, Fresh })
             pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = user.PortalUserId!, LocationId = 8, IsPrimary = true });
         pos.Db.SaveChanges();
-        await ManagerPinBackfill.RunAsync(pos.Db, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
-        pos.Db.ChangeTracker.Clear();
 
         // The other manager is issued a brand-new PIN.
         var freshPin = ManagerPins.Generate();
@@ -213,7 +86,7 @@ public sealed class ManagerPinApprovalTests
         pos.Db.SaveChanges();
 
         var orders = new OrderManagementService(pos.Db, new NoopInventory(), pos.Accessor, pos.Audit, new FakeStaffIdentity(pos.Accessor));
-        return (pos, orders, freshPin);
+        return Task.FromResult((pos, orders, freshPin));
     }
 
     private static async Task RequestAsync(PosHarness pos, OrderManagementService orders, bool isVoid)
