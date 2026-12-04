@@ -241,14 +241,20 @@ builder.Services.AddSingleton<Applications.CourierTracking.ILalamoveClient, Lala
 builder.Services.AddScoped<Applications.CourierTracking.CourierTrackingService>();
 builder.Services.AddHostedService<Applications.CourierTracking.CourierReconciliationBackgroundService>();
 
-// Probe (issue #39): AI insights and Unusual activity. PROBE_CRON_SECRET guards the morning run; GROQ_* and
+// Probe (issue #39): AI insights, and anomaly alerts (issue #49). PROBE_CRON_SECRET guards the morning run; GROQ_* and
 // GEMINI_* are optional, and without them Probe stores its cards with the rules' own next steps.
 builder.Services.AddSingleton(Applications.Probe.ProbeOptions.From(builder.Configuration));
 builder.Services.AddHttpClient(Applications.Probe.ProbeModelClient.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(60));
 builder.Services.AddScoped<Applications.Probe.IProbeLanguageModel, Applications.Probe.ProbeModelClient>();
 builder.Services.AddScoped<Applications.Probe.ProbeFactsLoader>();
 builder.Services.AddScoped<Applications.Probe.ProbeInsightService>();
-builder.Services.AddScoped<Applications.Probe.ProbeUnusualActivityService>();
+// Anomaly alerts (issue #49): POS trains (ml/probe_anomaly), loads the newest artifact from PROBE_ANOMALY_MODEL_DIR
+// (default probe-models/), scans every PROBE_ANOMALY_SCAN_MINUTES (default 10) and stores the alerts; the page only reads them.
+builder.Services.AddSingleton(Applications.Probe.Anomaly.ProbeAnomalyOptions.From(builder.Configuration, builder.Environment.ContentRootPath));
+builder.Services.AddSingleton<Applications.Probe.Anomaly.ProbeAnomalyModelStore>();
+builder.Services.AddScoped<Applications.Probe.Anomaly.ProbeAnomalyScanner>();
+builder.Services.AddScoped<Applications.Probe.Anomaly.ProbeAnomalyAlertService>();
+builder.Services.AddHostedService<Applications.Probe.Anomaly.ProbeAnomalyScanBackgroundService>();
 // Copilot (issue #46): the same GROQ_* / GEMINI_* keys, streamed through their OpenAI-compatible endpoints.
 builder.Services.AddScoped<Applications.Probe.IProbeChatModel, Applications.Probe.ProbeChatModelClient>();
 builder.Services.AddScoped<Applications.Probe.ProbeRestockForecast>();

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Api.Middlewares;
 using Applications.Probe;
+using Applications.Probe.Anomaly;
 using Infrastructures.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -10,11 +11,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Api.Controllers;
 
 public sealed record ProbeInsightActionDto(string? Action, int Days, int? LocationId, string? Key, bool? Helpful);
-public sealed record ProbeDismissDto(int? LocationId, string? Key, Dictionary<string, int>? Numbers);
-public sealed record ProbeExplainDto(int? LocationId, string? Key);
+public sealed record ProbeAlertStatusDto(int? LocationId, string? Status);
 
 /// <summary>
-/// Probe (issue #39): AI insights and Unusual activity for Managers, General Managers and the Owner. Opened by
+/// Probe (issue #39): AI insights and anomaly alerts (issue #49) for Managers, General Managers and the Owner. Opened by
 /// Role, not by an Enterprise Portal Module grant (PortalSessionMiddleware still checks the session). Suggestions
 /// only: nothing here changes an order, a refund, stock or a price.
 /// </summary>
@@ -23,17 +23,16 @@ public sealed record ProbeExplainDto(int? LocationId, string? Key);
 public class ProbeController : ControllerBase
 {
     private const string InsightHeader = "x-pos-probe-insight";
-    private const string DismissHeader = "x-pos-probe-dismiss";
-    private const string ExplainHeader = "x-pos-probe-explain";
+    private const string AlertHeader = "x-pos-probe-alert";
 
     private readonly ProbeInsightService _insights;
-    private readonly ProbeUnusualActivityService _unusual;
+    private readonly ProbeAnomalyAlertService _alerts;
     private readonly PosDbContext _db;
 
-    public ProbeController(ProbeInsightService insights, ProbeUnusualActivityService unusual, PosDbContext db)
+    public ProbeController(ProbeInsightService insights, ProbeAnomalyAlertService alerts, PosDbContext db)
     {
         _insights = insights;
-        _unusual = unusual;
+        _alerts = alerts;
         _db = db;
     }
 
@@ -140,39 +139,43 @@ public class ProbeController : ControllerBase
         return Ok(new { ok = result.Ok, reason = result.Reason });
     }
 
-    // GET api-pos/probe/unusual-activity?locationId=
-    // Worked out from current records on every call; never cached across people.
-    [HttpGet("unusual-activity")]
-    public async Task<IActionResult> GetUnusualActivity([FromQuery] int? locationId = null)
+    private static ObjectResult AlertNotFound => new(new { message = "Alert not found." }) { StatusCode = StatusCodes.Status404NotFound };
+
+    // GET api-pos/probe/anomaly-alerts?locationId=&page=1&pageSize=10&status=
+    // Stored alerts, newest first. Reading never starts a scan; the scheduler raises them.
+    [HttpGet("anomaly-alerts")]
+    public async Task<IActionResult> GetAnomalyAlerts([FromQuery] int? locationId = null, [FromQuery] int page = 1, [FromQuery] int pageSize = 10, [FromQuery] string? status = null)
     {
-        var (viewer, scope, refused) = await ScopeAsync(locationId);
+        if (status is not null && status != "All" && !ProbeAnomalyAlertService.Statuses.Contains(status))
+            return BadRequest(new { message = "status must be All, New, Reviewed or Dismissed." });
+        var (_, scope, refused) = await ScopeAsync(locationId);
         if (refused is not null) return refused;
-        return Ok(await _unusual.LoadAsync(viewer!, scope!, DateTime.UtcNow, HttpContext.RequestAborted));
+        return Ok(await _alerts.ListAsync(scope!, page, pageSize, status, HttpContext.RequestAborted));
     }
 
-    // POST api-pos/probe/unusual-activity — dismiss for me, with the numbers on the rendered card.
-    [HttpPost("unusual-activity")]
-    public async Task<IActionResult> DismissUnusualActivity([FromBody] ProbeDismissDto body)
+    // GET api-pos/probe/anomaly-alerts/{alertId}?locationId= — the stored explanation and evidence for one alert.
+    [HttpGet("anomaly-alerts/{alertId}")]
+    public async Task<IActionResult> GetAnomalyAlert(string alertId, [FromQuery] int? locationId = null)
     {
-        if (!Marked(DismissHeader)) return Status(StatusCodes.Status403Forbidden, "Missing request header.");
-        if (body is null || string.IsNullOrWhiteSpace(body.Key) || body.Key.Length > 200 || body.Numbers is null)
-            return BadRequest(new { message = "key and numbers are required." });
-        var (viewer, scope, refused) = await ScopeAsync(body.LocationId);
+        var (_, scope, refused) = await ScopeAsync(locationId);
         if (refused is not null) return refused;
-        var result = await _unusual.DismissAsync(viewer!, scope!, body.Key, body.Numbers, DateTime.UtcNow, HttpContext.RequestAborted);
-        return Ok(new { ok = result.Ok, reason = result.Reason });
+        if (string.IsNullOrWhiteSpace(alertId) || alertId.Length > 20) return AlertNotFound;
+        var detail = await _alerts.GetAsync(scope!, alertId, HttpContext.RequestAborted);
+        return detail is null ? AlertNotFound : Ok(detail);
     }
 
-    // POST api-pos/probe/unusual-activity/explain — the AI "Why" and "What to do" for one card.
-    [HttpPost("unusual-activity/explain")]
-    public async Task<IActionResult> ExplainUnusualActivity([FromBody] ProbeExplainDto body)
+    // PUT api-pos/probe/anomaly-alerts/{alertId}/status — Mark reviewed, Dismiss alert, or back to New. Shared by everyone in the branch.
+    [HttpPut("anomaly-alerts/{alertId}/status")]
+    public async Task<IActionResult> SetAnomalyAlertStatus(string alertId, [FromBody] ProbeAlertStatusDto body)
     {
-        if (!Marked(ExplainHeader)) return Status(StatusCodes.Status403Forbidden, "Missing request header.");
-        if (body is null || string.IsNullOrWhiteSpace(body.Key) || body.Key.Length > 200) return BadRequest(new { message = "key is required." });
+        if (!Marked(AlertHeader)) return Status(StatusCodes.Status403Forbidden, "Missing request header.");
+        if (body is null || body.Status is null || !ProbeAnomalyAlertService.Statuses.Contains(body.Status))
+            return BadRequest(new { message = "status must be New, Reviewed or Dismissed." });
         var (viewer, scope, refused) = await ScopeAsync(body.LocationId);
         if (refused is not null) return refused;
-        var (result, explanation) = await _unusual.ExplainAsync(viewer!, scope!, body.Key, DateTime.UtcNow, HttpContext.RequestAborted);
-        return Ok(new { ok = result.Ok, reason = result.Reason, why = explanation?.Why, whatToDo = explanation?.WhatToDo });
+        if (string.IsNullOrWhiteSpace(alertId) || alertId.Length > 20) return AlertNotFound;
+        var updated = await _alerts.SetStatusAsync(viewer!, scope!, alertId, body.Status, DateTime.UtcNow, HttpContext.RequestAborted);
+        return updated is null ? AlertNotFound : Ok(updated);
     }
 }
 

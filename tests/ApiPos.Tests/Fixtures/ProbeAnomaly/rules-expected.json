@@ -1,0 +1,370 @@
+{
+ "alerts": [
+  {
+   "dedup_key": "discount-share:1003:2026-W47",
+   "kind": "discount-share",
+   "risk": "Medium",
+   "reason": "Senior/PWD discount on 12 of this cashier's 33 sales in the last 30 days (36%), against 7% for the branch",
+   "order_number": "ORD-20261118-6026",
+   "amount": 152.0,
+   "score": 0.0,
+   "cashier_id": "1003",
+   "cashier_name": "Carla Santos",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-18T02:25:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "Why it was flagged: Senior/PWD discount on 12 of this cashier's 33 sales in the last 30 days (36%), against 7% for the branch.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "discount-share"
+    ]
+   }
+  },
+  {
+   "dedup_key": "discount-share:1003:2026-W48",
+   "kind": "discount-share",
+   "risk": "Medium",
+   "reason": "Senior/PWD discount on 16 of this cashier's 29 sales in the last 30 days (55%), against 8% for the branch",
+   "order_number": "ORD-20261123-6063",
+   "amount": 512.0,
+   "score": 0.0,
+   "cashier_id": "1003",
+   "cashier_name": "Carla Santos",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-23T08:25:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "Why it was flagged: Senior/PWD discount on 16 of this cashier's 29 sales in the last 30 days (55%), against 8% for the branch.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "discount-share"
+    ]
+   }
+  },
+  {
+   "dedup_key": "refund-burst:1001:2026-11-26:1",
+   "kind": "refund-burst",
+   "risk": "Medium",
+   "reason": "3 refund requests by the same person on Nov 26, totalling ₱735.00",
+   "order_number": "ORD-20261126-6120",
+   "amount": 735.0,
+   "score": 0.0,
+   "cashier_id": "1001",
+   "cashier_name": "Ana Cruz",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-26T11:45:00Z",
+   "segment": null,
+   "details": {
+    "explanation": [
+     "Why it was flagged: 3 refund requests by the same person on Nov 26, totalling ₱735.00.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "refund-burst"
+    ]
+   }
+  },
+  {
+   "dedup_key": "refund:701:refund-self-approved",
+   "kind": "refund",
+   "risk": "High",
+   "reason": "Refund approved by the same person who requested it",
+   "order_number": "ORD-20261118-6117",
+   "amount": 180.0,
+   "score": 0.0,
+   "cashier_id": "1002",
+   "cashier_name": "Ben Reyes",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-18T10:00:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "Why it was flagged: Refund approved by the same person who requested it.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "refund-self-approved"
+    ]
+   }
+  },
+  {
+   "dedup_key": "refund:702:refund-large",
+   "kind": "refund",
+   "risk": "Medium",
+   "reason": "Refund of ₱5,400.00 is 28.4× a typical walk-in store sale (₱190.00)",
+   "order_number": "ORD-20261120-6112",
+   "amount": 5400.0,
+   "score": 0.0,
+   "cashier_id": "1001",
+   "cashier_name": "Ana Cruz",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-25T08:00:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "Why it was flagged: Refund of ₱5,400.00 is 28.4× a typical walk-in store sale (₱190.00).",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "refund-large"
+    ]
+   }
+  },
+  {
+   "dedup_key": "sale:6112:amount-high+units-high",
+   "kind": "sale",
+   "risk": "High",
+   "reason": "₱7,200.00 is 40.0× a typical walk-in store order at Antipolo Store Branch (₱180.00); 40 units, against a typical 1 for a walk-in store order at Antipolo Store Branch",
+   "order_number": "ORD-20261120-6112",
+   "amount": 7200.0,
+   "score": 0.0,
+   "cashier_id": "1002",
+   "cashier_name": "Ben Reyes",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-20T07:12:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "A typical walk-in store order at Antipolo Store Branch is ₱180.00 and 1 units, based on 594 orders from the last 90 days.",
+     "Why it was flagged: ₱7,200.00 is 40.0× a typical walk-in store order at Antipolo Store Branch (₱180.00); 40 units, against a typical 1 for a walk-in store order at Antipolo Store Branch.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": 180.0,
+    "typical_units": 1.0,
+    "baseline_orders": 594,
+    "codes": [
+     "amount-high",
+     "units-high"
+    ]
+   }
+  },
+  {
+   "dedup_key": "sale:6113:unusual-hour",
+   "kind": "sale",
+   "risk": "Medium",
+   "reason": "Rung up at 3 AM, when Antipolo Store Branch rarely sells (0 of its last 596 sales)",
+   "order_number": "ORD-20261120-6113",
+   "amount": 180.0,
+   "score": 0.0,
+   "cashier_id": "1001",
+   "cashier_name": "Ana Cruz",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-20T19:05:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "A typical walk-in store order at Antipolo Store Branch is ₱184.93 and 1 units, based on 596 orders from the last 90 days.",
+     "Why it was flagged: Rung up at 3 AM, when Antipolo Store Branch rarely sells (0 of its last 596 sales).",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": 184.93,
+    "typical_units": 1.0,
+    "baseline_orders": 596,
+    "codes": [
+     "unusual-hour"
+    ]
+   }
+  },
+  {
+   "dedup_key": "sale:6114:paid-without-payment",
+   "kind": "sale",
+   "risk": "High",
+   "reason": "Marked Paid, but recorded payments cover only ₱0.00 of the ₱640.00 total",
+   "order_number": "ORD-20261122-6114",
+   "amount": 640.0,
+   "score": 0.0,
+   "cashier_id": "1001",
+   "cashier_name": "Ana Cruz",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-22T03:40:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "A typical walk-in store order at Antipolo Store Branch is ₱190.00 and 1 units, based on 600 orders from the last 90 days.",
+     "Why it was flagged: Marked Paid, but recorded payments cover only ₱0.00 of the ₱640.00 total.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": 190.0,
+    "typical_units": 1.0,
+    "baseline_orders": 600,
+    "codes": [
+     "paid-without-payment"
+    ]
+   }
+  },
+  {
+   "dedup_key": "sale:6115:institutional-under-minimum",
+   "kind": "sale",
+   "risk": "High",
+   "reason": "Institutional order weighs 3.00 kg, under the 20 kg minimum the POS enforces",
+   "order_number": "ORD-20261123-6115",
+   "amount": 2160.0,
+   "score": 0.0,
+   "cashier_id": "1002",
+   "cashier_name": "Ben Reyes",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-23T02:00:00Z",
+   "segment": "Institutional",
+   "details": {
+    "explanation": [
+     "This is a institutional transaction, so it was compared only with other institutional orders.",
+     "Why it was flagged: Institutional order weighs 3.00 kg, under the 20 kg minimum the POS enforces.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "institutional-under-minimum"
+    ]
+   }
+  },
+  {
+   "dedup_key": "sale:6116:amount-high+units-high",
+   "kind": "sale",
+   "risk": "High",
+   "reason": "₱8,000.00 is 42.1× a typical walk-in store order across all branches (₱190.00); 25 units, against a typical 1 for a walk-in store order across all branches",
+   "order_number": "ORD-20261124-6116",
+   "amount": 8000.0,
+   "score": 0.0,
+   "cashier_id": "1005",
+   "cashier_name": "Ella Mendoza",
+   "location_id": 2,
+   "location_name": "Cainta Store Branch",
+   "occurred_at": "2026-11-24T06:00:00Z",
+   "segment": "Store",
+   "details": {
+    "explanation": [
+     "This is a walk-in store transaction, so it was compared only with other walk-in store orders.",
+     "A typical walk-in store order across all branches is ₱190.00 and 1 units, based on 616 orders from the last 90 days.",
+     "Why it was flagged: ₱8,000.00 is 42.1× a typical walk-in store order across all branches (₱190.00); 25 units, against a typical 1 for a walk-in store order across all branches.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": 190.0,
+    "typical_units": 1.0,
+    "baseline_orders": 616,
+    "codes": [
+     "amount-high",
+     "units-high"
+    ]
+   }
+  },
+  {
+   "dedup_key": "void-burst:1002:2026-11-27:1",
+   "kind": "void-burst",
+   "risk": "Medium",
+   "reason": "3 voided sales by the same person on Nov 27, totalling ₱540.00",
+   "order_number": "ORD-20261127-6123",
+   "amount": 540.0,
+   "score": 0.0,
+   "cashier_id": "1002",
+   "cashier_name": "Ben Reyes",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-27T04:30:00Z",
+   "segment": null,
+   "details": {
+    "explanation": [
+     "Why it was flagged: 3 voided sales by the same person on Nov 27, totalling ₱540.00.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "void-burst"
+    ]
+   }
+  },
+  {
+   "dedup_key": "void-rate:1004:1:2026-W47",
+   "kind": "void-rate",
+   "risk": "Medium",
+   "reason": "3 void requests against 22 sales by this cashier in the last 30 days (14%), against 1% for the branch",
+   "order_number": "ORD-20261119-6126",
+   "amount": 285.0,
+   "score": 0.0,
+   "cashier_id": "1004",
+   "cashier_name": "Dino Garcia",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-22T15:59:59Z",
+   "segment": null,
+   "details": {
+    "explanation": [
+     "Why it was flagged: 3 void requests against 22 sales by this cashier in the last 30 days (14%), against 1% for the branch.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "void-rate"
+    ]
+   }
+  },
+  {
+   "dedup_key": "void-rate:1004:1:2026-W48",
+   "kind": "void-rate",
+   "risk": "Medium",
+   "reason": "4 void requests against 27 sales by this cashier in the last 30 days (15%), against 3% for the branch",
+   "order_number": "ORD-20261124-6127",
+   "amount": 380.0,
+   "score": 0.0,
+   "cashier_id": "1004",
+   "cashier_name": "Dino Garcia",
+   "location_id": 1,
+   "location_name": "Antipolo Store Branch",
+   "occurred_at": "2026-11-29T14:59:59Z",
+   "segment": null,
+   "details": {
+    "explanation": [
+     "Why it was flagged: 4 void requests against 27 sales by this cashier in the last 30 days (15%), against 3% for the branch.",
+     "A flag means the transaction needs a second look; it is not proof of wrongdoing."
+    ],
+    "typical_amount": null,
+    "typical_units": null,
+    "baseline_orders": null,
+    "codes": [
+     "void-rate"
+    ]
+   }
+  }
+ ]
+}
