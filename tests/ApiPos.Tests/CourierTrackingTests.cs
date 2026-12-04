@@ -449,6 +449,49 @@ public class CourierTrackingTests
         Assert.True(tracking.TrackingUnavailable);
     }
 
+    // ── Reading the saved status (Order Management polls this) ──
+
+    [Fact]
+    public async Task Reading_the_current_status_shows_webhook_updates_without_calling_Lalamove()
+    {
+        using var w = new World();
+        w.Lalamove.Set("1000", LalamoveStatuses.OnGoing);
+        var service = w.Service();
+        await service.LinkAsync(700, "1000");
+        await service.HandleWebhookAsync(Status("e1", "1000", LalamoveStatuses.PickedUp, T0));
+        var calls = w.Lalamove.Calls;
+
+        var (found, tracking) = await service.CurrentAsync(700);
+
+        Assert.True(found);
+        Assert.Equal(LalamoveStatuses.PickedUp, tracking!.Status);
+        Assert.Equal(calls, w.Lalamove.Calls);
+        // Also with tracking off: the saved status is still readable, and still no provider call.
+        Assert.Equal(LalamoveStatuses.PickedUp, (await w.Service(Off).CurrentAsync(700)).Tracking!.Status);
+        Assert.Equal(calls, w.Lalamove.Calls);
+    }
+
+    [Fact]
+    public async Task Reading_an_order_without_a_booking_or_an_unknown_order()
+    {
+        using var w = new World();
+        Assert.Equal((true, null), await w.Service().CurrentAsync(701));
+        Assert.False((await w.Service().CurrentAsync(999)).Found);
+    }
+
+    [Fact]
+    public async Task Reading_another_branchs_order_is_refused()
+    {
+        using var w = new World();
+        w.Pos.Db.Orders.Add(new Order
+        {
+            OrderId = 800, OrderNumber = "ORD-20261201-0009", OrderType = "Institutional", OrderSource = "POS", LocationId = 9,
+            PaymentStatus = "Paid", OrderStatus = "Shipped", TotalAmount = 1m, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow,
+        });
+        await w.Pos.Db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => w.Service().CurrentAsync(800));
+    }
+
     // ── Reconciliation and rollback ──
 
     [Fact]
