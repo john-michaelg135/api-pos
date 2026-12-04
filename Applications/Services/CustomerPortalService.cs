@@ -145,6 +145,11 @@ public class CustomerPortalService : ICustomerPortalService
         if (await _db.RefundRequests.AnyAsync(r => r.OrderId == order.OrderId && r.Status == "Approved"))
             return RefundResult.Fail("This order has already been refunded once.");
 
+        // Same attempt limit as in the store: rejected requests use up the order's refund attempts.
+        var history = await _db.OrderStatusHistories.AsNoTracking().Where(h => h.OrderId == order.OrderId).ToListAsync();
+        if (RequestRejectionLimit.Exhausted(RequestRejectionLimit.RefundRejections(history)))
+            return RefundResult.Fail($"This order had {RequestRejectionLimit.MaxRequests} refund requests rejected, so it can't be requested again.");
+
         // Only what hasn't been refunded already.
         var alreadyRefunded = await _db.RefundRequests
             .AsNoTracking()

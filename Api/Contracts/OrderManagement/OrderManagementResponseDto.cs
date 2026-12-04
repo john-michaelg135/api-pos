@@ -74,4 +74,9 @@ public class OrderManagementResponseDto
 
     // When the refund window closes (UTC, exclusive), from RefundPolicy. Null before delivery.
     public DateTime? RefundDeadline { get; set; }
+
+    // Rejected void / refund requests so far. At MaxRequestAttempts the order can't be requested again.
+    public int VoidRejections { get; set; }
+    public int RefundRejections { get; set; }
+    public int MaxRequestAttempts { get; set; } = Applications.Services.RequestRejectionLimit.MaxRequests;
 }

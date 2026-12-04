@@ -1090,6 +1090,9 @@ public class OrderManagementService : IOrderManagementService
         if (order.OrderStatus == "Refund Requested")
             throw new InvalidOperationException($"Order {order.OrderNumber} already has a refund request waiting for a manager.");
 
+        if (RequestRejectionLimit.Exhausted(RequestRejectionLimit.RefundRejections(order.StatusHistory)))
+            throw new InvalidOperationException($"Order {order.OrderNumber} had {RequestRejectionLimit.MaxRequests} refund requests rejected, so it can't be requested again.");
+
         // One approved refund per order: after a partial refund the rest of the sale stands.
         if (await _db.RefundRequests.AnyAsync(r => r.OrderId == order.OrderId && r.Status == "Approved"))
             throw new InvalidOperationException($"Order {order.OrderNumber} has already been refunded once, so it can't be refunded again.");
@@ -1572,6 +1575,9 @@ public class OrderManagementService : IOrderManagementService
         if (order.OrderStatus is "Shipped" or "Void Requested" or "Voided" or "Cancelled" or "Refund Requested" or "Refunded")
             throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Cannot request void.");
 
+        if (RequestRejectionLimit.Exhausted(RequestRejectionLimit.VoidRejections(order.StatusHistory)))
+            throw new InvalidOperationException($"Order {order.OrderNumber} had {RequestRejectionLimit.MaxRequests} void requests rejected, so it can't be requested again.");
+
         // A void is only for the business day the order was made (Philippine time, UTC+8, no DST).
         // After that, the order goes through a refund instead.
         if (order.CreatedAt.AddHours(8).Date != DateTime.UtcNow.AddHours(8).Date)
@@ -1881,6 +1887,8 @@ public class OrderManagementService : IOrderManagementService
             SeniorPwdType         = order.SeniorPwdType,
             SeniorPwdIdMasked     = SeniorPwdIds.Masked(order.SeniorPwdId),
             SeniorPwdDiscount     = order.OrderItems is null ? null : SeniorPwdDiscountService.Snapshot(order),
+            VoidRejections        = RequestRejectionLimit.VoidRejections(order.StatusHistory),
+            RefundRejections      = RequestRejectionLimit.RefundRejections(order.StatusHistory),
             StatusHistory = order.StatusHistory?.Select(sh => new OrderStatusHistoryResponseDto
             {
                 Id = sh.Id,
