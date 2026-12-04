@@ -39,7 +39,8 @@ public sealed class ProbeAdvisorService
         "\"Open a Stock Request\" button shown above your answer. Never promise refunds, discounts or replacements.\n" +
         "For restocking, explain the restock list you were given: which items are most urgent and why, using the forecast reasons. " +
         "Never change a suggested quantity and never add an item that isn't in the list.\n" +
-        "End with one to three next actions. Give each one its link as a markdown link, using only paths that appear in the data, e.g. [Open Stock Management](/stock-management).\n" +
+        "End with one to three next actions. Give each one its link as a markdown link, using only paths that appear in the data, e.g. [Open Stock Management](/stock-management). " +
+        "The link text is always the page's name, e.g. [Stock Management – Stock Losses](/stock-management?tab=losses); never write a path as plain text.\n" +
         "Be brief: short paragraphs or a few bullet points. Money is in Philippine pesos (₱). Reply in the language the person writes in (English, Filipino or Taglish).";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);

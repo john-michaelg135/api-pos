@@ -300,8 +300,9 @@ public sealed class ProbeInsightService
         PeriodEnd = DateTime.SpecifyKind(row.PeriodEnd, DateTimeKind.Utc),
         EnoughData = row.EnoughData,
         Orders = row.Orders,
-        Stats = JsonSerializer.Deserialize<ProbeStats>(row.Figures, Json) ?? new ProbeStats(),
-        Insights = JsonSerializer.Deserialize<List<ProbeInsight>>(row.Insights, Json) ?? [],
+        // Runs stored before product names were cleaned up still hold "CODE|Packaging|Size"; tidy them on the way out.
+        Stats = JsonSerializer.Deserialize<ProbeStats>(ProbeText.TidyStoredNames(row.Figures), Json) ?? new ProbeStats(),
+        Insights = JsonSerializer.Deserialize<List<ProbeInsight>>(ProbeText.TidyStoredNames(row.Insights), Json) ?? [],
         Summary = row.Summary,
         SummaryConfidence = row.SummaryConfidence,
     };

@@ -333,6 +333,15 @@ public class ProbeTests
         Assert.Equal(expected, ProbeText.ProductName(product, variation));
     }
 
+    [Fact]
+    public void Runs_stored_before_names_were_cleaned_up_read_by_name_and_size()
+    {
+        var stored = "{\"stockWatch\":{\"value\":2,\"note\":\"120 Mesh Ube Powder UHJ-250G-CONTAINER|Container|250 G in ~0 days\",\"tone\":\"warn\"}}";
+        Assert.Equal("{\"stockWatch\":{\"value\":2,\"note\":\"120 Mesh Ube Powder (250g container) in ~0 days\",\"tone\":\"warn\"}}",
+            ProbeText.TidyStoredNames(stored));
+        Assert.Equal("Ube Halaya Smooth (250g pouch) is out", ProbeText.TidyStoredNames("Ube Halaya Smooth (250g pouch) is out"));
+    }
+
     [Theory]
     [InlineData(null, 30)]
     [InlineData("", 30)]

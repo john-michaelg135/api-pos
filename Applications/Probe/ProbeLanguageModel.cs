@@ -203,6 +203,16 @@ public static class ProbeText
         return name.Length == 0 ? detail : $"{name} ({detail})";
     }
 
+    // " UHJ-250G-CONTAINER|Container|250 G", as runs stored before names were cleaned up wrote it.
+    private static readonly Regex StoredVariation = new(@" [A-Z0-9]+(?:-[A-Z0-9]+)+\|[^|""]+\|\d+(?:\.\d+)? ?[A-Za-z]+\b", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Text saved before product names were cleaned up, read the way a person says it:
+    /// "120 Mesh Ube Powder UHJ-250G-CONTAINER|Container|250 G" → "120 Mesh Ube Powder (250g container)".
+    /// </summary>
+    public static string TidyStoredNames(string text) =>
+        StoredVariation.Replace(text, m => $" ({ProductName(null, m.Value.Trim())})");
+
     /// <summary>"250 G" → "250g"; "Pouch" → "pouch"; anything with more capitals (an acronym, a brand) stays as it is.</summary>
     private static string Plain(string part)
     {
