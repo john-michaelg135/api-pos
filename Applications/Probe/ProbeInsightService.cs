@@ -287,6 +287,10 @@ public sealed class ProbeInsightService
             .OrderByDescending(r => r.RunDay)
             .FirstOrDefaultAsync(ct);
 
+    /// <summary>The newest stored run for the scope and period as it was stored (no dismissals applied), or null. Copilot's snapshot reads it.</summary>
+    public async Task<ProbeRunDto?> StoredRunAsync(ProbeScope scope, int days, CancellationToken ct = default) =>
+        await LatestRowAsync(scope, days, ct) is { } row ? ToDto(row) : null;
+
     private static ProbeRunDto ToDto(ProbeInsightRun row) => new()
     {
         Id = row.Id,

@@ -77,3 +77,44 @@ day replaces that day's rows.
 
 Migration `AddProbeInsights` (additive): `ProbeInsightRuns`, `ProbeInsightDismissals`, `ProbeInsightFeedback`,
 `ProbeUnusualDismissals`, `ProbeUnusualExplanations`.
+
+## Copilot (issue #46)
+
+A chat drawer on the Probe page only, ported from the CREOMS advisor (`features/ai-insights/advisor`). **Advice only:** it
+reads the branch's stored Probe runs and live figures, and can't change anything or send a stock request.
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api-pos/probe/advisor` | `{ left, cap, configured }`: questions left today. |
+| POST | `/api-pos/probe/advisor` | Header `x-pos-probe-advisor: 1`. Body `{ messages: [{ role, text }], locationId?, intent? }` (`intent: "restock"` for Predictive restocking). Answers as NDJSON. |
+
+**Stream events**, one JSON object per line: `restock` (the cards, sent first for Predictive restocking and whenever the
+model calls `restockForecast`), `text` (`delta`), `done` (`left`, `model`), `cutoff` (the model failed partway; the
+question is given back) and `error` (`reason`, `retry`).
+
+**Predictive restocking** (`ProbeRestockForecast`). The AI predicts and code checks it:
+
+1. Code reads each item that sold at the branch in the last 28 days: daily units, stock on hand and open stock requests
+   (Sending, Submitted, Approved, In Transit). The pace uses the same sales as Probe's stock card.
+2. The 15 soonest to run out at the plain pace go to the model (the Probe JSON client, Groq then Gemini), which predicts
+   each one's sales over the next 10 days (3 days for the request to arrive plus 7 days of cover) with a one-line reason.
+3. A prediction is kept only for an item that was sent, answered once, with a whole number from 0.5× to 2× of the plain
+   pace over 10 days. A reason that quotes a number not in that item's facts, or a link, is dropped. Anything else uses
+   the plain pace, and the card says **Average pace** instead of **AI forecast**.
+4. Suggested request = predicted − on hand − already requested, 1 to 10,000. Listed when above 0; the 5 most urgent
+   are shown and the rest counted. Items fully covered by open requests are counted, not listed.
+
+Only a Manager or POS Manager gets the **Open a Stock Request** link
+(`/stock-management?tab=levels&locationId=&variationId=&request=`); it opens the form filled in and never sends it.
+
+**Chat model** (`ProbeChatModelClient`): the same `GROQ_*` and `GEMINI_*` keys, through their OpenAI-compatible chat
+endpoints with streaming and tool calls. A provider that fails before its first text falls through to the next;
+temperature 0.2, 900 output tokens, at most 5 rounds of look-ups, 45 seconds, no retries. With no keys, Predictive
+restocking still shows the list (average pace) and a typed question gets 503. Prompts and provider errors are never logged.
+
+**Look-ups**: `restockForecast`, `productSales`, `periodFigures`, `refundsFor`, all read-only and for the caller's scope.
+No customer, cashier, Senior/PWD, GCash reference or order number is ever sent.
+
+**Daily cap**: 40 questions a person a Philippine day, reserved before the model is asked under a per-person advisory
+lock. A failed answer gives the question back. Each answer is kept in `ProbeAdvisorMessages` (migration
+`AddProbeAdvisor`, additive) with the look-ups used and the restock review, plus a `probe_advisor.asked` audit entry.
