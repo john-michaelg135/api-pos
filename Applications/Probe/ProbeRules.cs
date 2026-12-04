@@ -119,7 +119,7 @@ public static class ProbeRules
                 Confidence = confidence,
                 ConfidenceReason = reason,
                 Headline = $"{v.Name} sales fell {Pct(drop)}%",
-                BasedOn = $"{v.Units} sold {when}, against {v.PreviousUnits} {before}",
+                BasedOn = $"{v.Units} sold {when}, down from {v.PreviousUnits} in {before}",
                 Steps =
                 [
                     $"Counted the units of {v.Name} in completed sales {when}: {v.Units}.",
@@ -150,7 +150,7 @@ public static class ProbeRules
                     Confidence = confidence,
                     ConfidenceReason = reason,
                     Headline = $"{b.Name} sales fell {Pct(drop)}%",
-                    BasedOn = $"{Peso(b.Sales)} in completed sales {when}, against {Peso(b.PreviousSales)} {before}",
+                    BasedOn = $"{Peso(b.Sales)} in completed sales {when}, down from {Peso(b.PreviousSales)} in {before}",
                     Steps =
                     [
                         $"Added up {b.Name}'s completed sales {when}: {Peso(b.Sales)} from {Plural(b.Orders, "sale")}.",
@@ -243,7 +243,7 @@ public static class ProbeRules
                 Confidence = confidence,
                 ConfidenceReason = reason,
                 Headline = $"Stock losses rose to {Peso(losses.Value)}",
-                BasedOn = $"From {Peso(losses.PreviousValue)} {before}; most were {losses.TopReason.ToLowerInvariant()}",
+                BasedOn = $"From {Peso(losses.PreviousValue)} in {before}; most were {losses.TopReason.ToLowerInvariant()}",
                 Steps =
                 [
                     $"Added up the stock losses and damage recorded {when}, at selling price: {Peso(losses.Value)} from {Plural(losses.Count, "record")}.",
@@ -276,11 +276,11 @@ public static class ProbeRules
                     Confidence = confidence,
                     ConfidenceReason = reason,
                     Headline = $"Senior/PWD discounts are {Pct(share)}% of sales",
-                    BasedOn = $"{Peso(facts.SeniorPwdDiscount)} off {Peso(facts.GrossSales)} gross sales, up from {Pct(previous)}% {before}",
+                    BasedOn = $"{Peso(facts.SeniorPwdDiscount)} off {Peso(facts.GrossSales)} gross sales, up from {Pct(previous)}% in {before}",
                     Steps =
                     [
                         $"Added up the Senior/PWD discounts given in completed sales {when}: {Peso(facts.SeniorPwdDiscount)}.",
-                        $"That is {Pct(share)}% of gross sales, against {Pct(previous)}% {before}.",
+                        $"That is {Pct(share)}% of gross sales, up from {Pct(previous)}% in {before}.",
                         $"It rose {rise} points, at or above the {DiscountRisePoints} this card needs.",
                     ],
                     Numbers = new() { ["points"] = rise },
@@ -305,10 +305,10 @@ public static class ProbeRules
         var stockWatch = facts.Stock.Count(s => s.UnitsSold > 0 && s.DaysLeft <= StockDaysLeft);
         return new ProbeStats
         {
-            Sales = new ProbeStat(facts.Sales, change is null ? $"None {before}" : $"{Signed(change.Value)}% vs {before}", Tone(change)),
-            Orders = new ProbeStat(facts.Orders, orderChange is null ? $"None {before}" : $"{Signed(orderChange.Value)}% vs {before}", Tone(orderChange)),
+            Sales = new ProbeStat(facts.Sales, change is null ? $"None in {before}" : $"{Signed(change.Value)}% vs {before}", Tone(change)),
+            Orders = new ProbeStat(facts.Orders, orderChange is null ? $"None in {before}" : $"{Signed(orderChange.Value)}% vs {before}", Tone(orderChange)),
             Refunds = new ProbeStat(facts.Refunds.Requests, facts.Refunds.Sold > 0 ? $"{Pct((decimal)facts.Refunds.Refunded / facts.Refunds.Sold)}% of units sold" : "No sales yet", null),
-            Losses = new ProbeStat(facts.Losses.Value, facts.Losses.PreviousValue > 0 || facts.Losses.Value > 0 ? $"{Peso(facts.Losses.PreviousValue)} {before}" : "None recorded",
+            Losses = new ProbeStat(facts.Losses.Value, facts.Losses.PreviousValue > 0 || facts.Losses.Value > 0 ? $"{Peso(facts.Losses.PreviousValue)} in {before}" : "None recorded",
                 facts.Losses.Value > facts.Losses.PreviousValue && facts.Losses.Value >= LossMinPesos ? "warn" : null),
             StockWatch = new ProbeStat(stockWatch, firstStock is null ? "Nothing running low" : firstStock.Available <= 0 ? $"{firstStock.Name} is out" : $"{firstStock.Name} in ~{Plural(firstStock.DaysLeft, "day")}", stockWatch > 0 ? "warn" : null),
         };
@@ -318,7 +318,7 @@ public static class ProbeRules
     public static bool Worsened(IReadOnlyDictionary<string, int> current, IReadOnlyDictionary<string, int> seen) =>
         current.Any(kv => kv.Value > (seen.TryGetValue(kv.Key, out var s) ? s : kv.Value));
 
-    public static string Before(int days) => days == 7 ? "the week before" : "the 30 days before";
+    public static string Before(int days) => days == 7 ? "the previous week" : "the previous 30 days";
 
     public static int Pct(decimal share) => (int)Math.Round(share * 100, MidpointRounding.AwayFromZero);
 

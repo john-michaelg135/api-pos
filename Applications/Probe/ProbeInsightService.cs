@@ -198,7 +198,7 @@ public sealed class ProbeInsightService
         return new RunSummary(days, scope.LocationId, enough, insights.Count, model is not null);
     }
 
-    private static string PeriodLine(int days) => $"Period: the last {days} days, compared with the {days} days before.";
+    private static string PeriodLine(int days) => $"Period: the last {days} days, compared with the previous {days} days.";
 
     private static string InsightText(ProbeInsight i) => $"{i.Headline}. Based on: {i.BasedOn}. {string.Join(" ", i.Steps)} Next step idea: {i.NextStep}";
 
