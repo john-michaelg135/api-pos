@@ -230,7 +230,7 @@ public class ProbeAdvisorTests
     {
         var languageModel = model ?? new FakeModel(null);
         var insights = new ProbeInsightService(pos.Db, new ProbeFactsLoader(pos.Db), languageModel, pos.Audit, NullLogger.For<ProbeInsightService>());
-        return new ProbeAdvisorService(pos.Db, insights, new ProbeUnusualActivityService(pos.Db, languageModel), new ProbeFactsLoader(pos.Db),
+        return new ProbeAdvisorService(pos.Db, insights, new Applications.Probe.Anomaly.ProbeAnomalyAlertService(pos.Db), new ProbeFactsLoader(pos.Db),
             new ProbeRestockForecast(pos.Db, languageModel), pos.Audit);
     }
 

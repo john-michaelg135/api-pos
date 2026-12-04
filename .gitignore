@@ -27,3 +27,10 @@ coverage/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Probe anomaly training (issue #49): local venv, caches, and scikit-learn copies made only for migration checks
+ml/.venv/
+__pycache__/
+*.pyc
+probe-models/*.pkl
+probe-models/*.tmp

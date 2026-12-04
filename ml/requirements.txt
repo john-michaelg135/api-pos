@@ -1,0 +1,6 @@
+# Probe anomaly model training (issue #49). Not needed to run the API, only to train.
+# Install: python -m venv ml/.venv && ml/.venv/Scripts/pip install -r ml/requirements.txt
+numpy==2.3.0
+pandas==2.3.0
+scikit-learn==1.7.0
+psycopg2-binary==2.9.10

@@ -24,6 +24,8 @@ public sealed class ProbeAdvisorService
     public const int MaxMessageChars = 2000;
     public const int SnapshotMax = 12_000;
     public const int ListMax = 10;
+    /// <summary>Newest anomaly alerts the snapshot lists.</summary>
+    public const int AlertMax = 5;
     public const string RestockIntent = "restock";
     public const string RestockQuestion = "Predictive restocking";
 
@@ -48,7 +50,7 @@ public sealed class ProbeAdvisorService
 
     private readonly PosDbContext _db;
     private readonly ProbeInsightService _insights;
-    private readonly ProbeUnusualActivityService _unusual;
+    private readonly Anomaly.ProbeAnomalyAlertService _alerts;
     private readonly ProbeFactsLoader _facts;
     private readonly ProbeRestockForecast _restock;
     private readonly IAuditLogService _audit;
@@ -56,12 +58,12 @@ public sealed class ProbeAdvisorService
     private readonly Dictionary<int, ProbeFacts> _factsCache = new();
     private ProbeRestockList? _restockCache;
 
-    public ProbeAdvisorService(PosDbContext db, ProbeInsightService insights, ProbeUnusualActivityService unusual, ProbeFactsLoader facts,
+    public ProbeAdvisorService(PosDbContext db, ProbeInsightService insights, Anomaly.ProbeAnomalyAlertService alerts, ProbeFactsLoader facts,
         ProbeRestockForecast restock, IAuditLogService audit)
     {
         _db = db;
         _insights = insights;
-        _unusual = unusual;
+        _alerts = alerts;
         _facts = facts;
         _restock = restock;
         _audit = audit;
@@ -245,21 +247,23 @@ public sealed class ProbeAdvisorService
 
     /// <summary>
     /// The branch as of today for the system prompt: stored Probe runs, top products, the restock list when asked for,
-    /// and what's unusual now. Masked and capped; a part that fails is left out, never invented.
+    /// and the anomaly alerts waiting for review. Masked and capped; a part that fails is left out, never invented.
     /// </summary>
     public async Task<string> SnapshotAsync(ProbeViewer viewer, ProbeScope scope, ProbeRestockList? restock, DateTime nowUtc, CancellationToken ct = default)
     {
         var week = await Soft(() => _insights.StoredRunAsync(scope, 7, ct));
         var month = await Soft(() => _insights.StoredRunAsync(scope, 30, ct));
         var facts = await FactsAsync(scope, 30, nowUtc, ct);
-        var unusual = await Soft(() => _unusual.LoadAsync(viewer, scope, nowUtc, ct));
+        var alerts = await Soft(() => _alerts.FeedAsync(scope, AlertMax, ct));
 
         var now = new StringBuilder("## Right now\n");
         if (restock is not null) now.AppendLine("Restock list (worked out by code; explain it, never change it):\n" + RestockLines(restock, scope.IsAll));
         else now.AppendLine("For what to restock, call restockForecast.");
-        if (unusual is { Cards.Count: > 0 })
-            now.AppendLine("Unusual activity:\n" + string.Join("\n", unusual.Cards.Select(c => $"- {c.Rule}{(scope.IsAll ? $" ({c.Branch})" : "")}")));
-        else if (unusual is not null) now.AppendLine("No unusual activity right now.");
+        // Stored anomaly alerts still marked New. When the feed can't be read, say nothing rather than "none".
+        if (alerts is { NewCount: > 0 })
+            now.AppendLine($"Anomaly alerts waiting for review: {alerts.NewCount}. Newest:\n" + string.Join("\n", alerts.Newest.Select(a =>
+                $"- [{a.Risk}] {a.KindLabel}: {a.Reason}{(scope.IsAll && a.Branch is not null ? $" ({a.Branch})" : "")}")));
+        else if (alerts is not null) now.AppendLine("No anomaly alerts are waiting for review.");
 
         var head = $"Today is {DayLabel(nowUtc)} (Philippine time). Branch: {scope.Name}.";
         foreach (var products in new[] { ListMax, 3, 0 })
