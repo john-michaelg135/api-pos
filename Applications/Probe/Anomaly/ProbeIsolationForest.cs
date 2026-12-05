@@ -18,6 +18,12 @@ public sealed class ProbeIsolationForest
     public string ArtifactId { get; }
     public DateTime? TrainedAt { get; }
     public IReadOnlyDictionary<string, ProbeChannelForest> Channels { get; }
+    /// <summary>End of the training window (UTC).</summary>
+    public DateTime? TrainedUntil { get; private init; }
+    public int? TrainingDays { get; private init; }
+    public double? Contamination { get; private init; }
+    /// <summary>The trainer's check against proxy labels, for the accuracy report; null in artifacts without it.</summary>
+    public ProbeModelMetrics? Metrics { get; private init; }
 
     private ProbeIsolationForest(string artifactId, DateTime? trainedAt, Dictionary<string, ProbeChannelForest> channels)
     {
@@ -44,12 +50,36 @@ public sealed class ProbeIsolationForest
             if (!ProbeAnomalyEngine.Segments.Contains(segment)) throw new InvalidDataException($"Unknown channel {segment}.");
             channels[segment] = ProbeChannelForest.From(segment, entry);
         }
-        DateTime? trainedAt = DateTime.TryParse(artifact.TrainedAt, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t)
-            ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null;
-        return new ProbeIsolationForest(string.IsNullOrWhiteSpace(artifact.ArtifactId) ? fallbackId : artifact.ArtifactId!, trainedAt, channels);
+        var m = artifact.Metrics;
+        return new ProbeIsolationForest(string.IsNullOrWhiteSpace(artifact.ArtifactId) ? fallbackId : artifact.ArtifactId!, Utc(artifact.TrainedAt), channels)
+        {
+            TrainedUntil = Utc(artifact.TrainedUntil),
+            TrainingDays = artifact.TrainingDays,
+            Contamination = artifact.Contamination,
+            Metrics = m is { Precision: { } p, Recall: { } r, F1: { } f }
+                ? new ProbeModelMetrics(p, r, f, ValidMatrix(m.ConfusionMatrix), m.LabelSource)
+                : null,
+        };
     }
 
+    private static DateTime? Utc(string? value) =>
+        DateTime.TryParse(value, null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t)
+            ? DateTime.SpecifyKind(t, DateTimeKind.Utc) : null;
+
+    /// <summary>scikit-learn's 2×2 matrix (rows: proxy label normal, unusual; columns: model normal, flagged), or null.</summary>
+    private static int[][]? ValidMatrix(int[][]? matrix) =>
+        matrix is { Length: 2 } && matrix.All(row => row is { Length: 2 } && row.All(v => v >= 0)) ? matrix : null;
+
     // ── Artifact JSON ──
+
+    internal sealed class MetricsJson
+    {
+        [JsonPropertyName("precision")] public double? Precision { get; set; }
+        [JsonPropertyName("recall")] public double? Recall { get; set; }
+        [JsonPropertyName("f1_score")] public double? F1 { get; set; }
+        [JsonPropertyName("confusion_matrix")] public int[][]? ConfusionMatrix { get; set; }
+        [JsonPropertyName("label_source")] public string? LabelSource { get; set; }
+    }
 
     internal sealed class ArtifactJson
     {
@@ -57,6 +87,10 @@ public sealed class ProbeIsolationForest
         [JsonPropertyName("artifact_id")] public string? ArtifactId { get; set; }
         [JsonPropertyName("feature_names")] public List<string>? FeatureNames { get; set; }
         [JsonPropertyName("trained_at")] public string? TrainedAt { get; set; }
+        [JsonPropertyName("trained_until")] public string? TrainedUntil { get; set; }
+        [JsonPropertyName("training_days")] public int? TrainingDays { get; set; }
+        [JsonPropertyName("contamination")] public double? Contamination { get; set; }
+        [JsonPropertyName("metrics")] public MetricsJson? Metrics { get; set; }
         [JsonPropertyName("segments")] public Dictionary<string, ChannelJson>? Segments { get; set; }
     }
 
@@ -92,6 +126,12 @@ public sealed class ProbeIsolationForest
 }
 
 /// <summary>One channel's fitted scaler and forest.</summary>
+/// <summary>
+/// How the trained model agreed with proxy labels (an order far outside its channel's usual amount, units or price per
+/// unit). There are no confirmed fraud labels, so these are a sanity check, not a measured fraud rate.
+/// </summary>
+public sealed record ProbeModelMetrics(double Precision, double Recall, double F1, int[][]? ConfusionMatrix, string? LabelSource);
+
 public sealed class ProbeChannelForest
 {
     public required string Segment { get; init; }

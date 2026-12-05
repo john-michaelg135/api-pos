@@ -547,6 +547,84 @@ public class ProbeAnomalyTests
     }
 
     [Fact]
+    public async Task The_model_report_shows_the_deployed_models_training_accuracy_and_how_its_alerts_were_reviewed()
+    {
+        using var pos = new PosHarness();
+        var scenario = Fixture("model-scenario.json");
+        Seed(pos, scenario);
+        pos.Db.ProbeAnomalyScanStates.Add(new ProbeAnomalyScanState
+        {
+            Id = ProbeAnomalyScanner.StateId, Watermark = Utc(scenario.GetProperty("trained_until_utc").GetString()!),
+            HistoryScannedAt = Utc(scenario.GetProperty("trained_until_utc").GetString()!), HistoryModelArtifactId = "iforest_fixture",
+            HistoryEngineVersion = ProbeAnomalyEngine.EngineVersion,
+        });
+        pos.Db.SaveChanges();
+        var store = DeployedModel();
+        await Scanner(pos, store).RunAsync(Utc(scenario.GetProperty("until_utc").GetString()!));
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = "mgr-c", LocationId = Cainta, IsPrimary = true });
+        pos.Db.SaveChanges();
+        var modelAlerts = pos.Db.ProbeAnomalyAlerts.AsNoTracking()
+            .Where(a => a.ModelArtifactId == "iforest_fixture" && a.DedupKey.Contains("model-outlier")).ToList();
+        Assert.Contains(modelAlerts, a => a.AlertId == FlaggedStoreAlertId);
+        var gm = Controller(pos, "gm-1", "General Manager");
+        Assert.Equal("Reviewed", Value<ProbeAnomalyAlertDto>(await gm.SetAnomalyAlertStatus(FlaggedStoreAlertId, new ProbeAlertStatusDto(null, "Reviewed"))).Status);
+
+        var report = Value<ProbeModelReport>(await gm.GetAnomalyModel(store));
+
+        Assert.True(report.Deployed);
+        Assert.Null(report.Problem);
+        Assert.Equal("iforest_fixture", report.ArtifactId);
+        Assert.Equal(180, report.TrainingDays);
+        Assert.Equal(0.01, report.Contamination);
+        Assert.Equal(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), report.TrainedUntil);
+        Assert.NotNull(report.TrainedAt);
+        // The trainer's own figures, as saved in the artifact.
+        var metrics = Assert.IsType<ProbeModelMetrics>(report.Metrics);
+        Assert.Equal(0.8571428571428571, metrics.Precision, 12);
+        Assert.Equal(0.017142857142857144, metrics.Recall, 12);
+        Assert.Equal(0.03361344537815126, metrics.F1, 12);
+        Assert.Equal([[260, 1], [344, 6]], metrics.ConfusionMatrix);
+        Assert.StartsWith("proxy:", metrics.LabelSource);
+        // Every channel, trained or not, in the detector's order.
+        Assert.Equal(
+            [("Store", true, 516), ("Bazaar", false, 0), ("Institutional", false, 0), ("Online", true, 95)],
+            report.Channels.Select(c => (c.Segment, c.Trained, c.TrainingOrders)));
+        Assert.Equal(40, report.MinTrainingOrders);
+        Assert.Equal(new ProbeModelReviews(modelAlerts.Count - 1, 1, 0), report.Reviews);
+
+        // Review counts follow the viewer's branches; the training figures don't change.
+        var cainta = Value<ProbeModelReport>(await Controller(pos, "mgr-c", "Manager", Cainta).GetAnomalyModel(store));
+        Assert.Equal(modelAlerts.Count(a => a.LocationId == Cainta), cainta.Reviews.New + cainta.Reviews.Reviewed + cainta.Reviews.Dismissed);
+        Assert.Equal(report.Metrics, cainta.Metrics);
+        Assert.Equal(StatusCodes.Status403Forbidden, Refusal(await Controller(pos, "mgr-c", "Manager", Cainta).GetAnomalyModel(store, Antipolo)).Status);
+    }
+
+    [Fact]
+    public async Task The_model_report_says_when_no_model_is_deployed()
+    {
+        using var pos = new PosHarness();
+        var report = Value<ProbeModelReport>(await Controller(pos, "gm-1", "General Manager").GetAnomalyModel(DeployedModel(withArtifact: false)));
+
+        Assert.False(report.Deployed);
+        Assert.Contains("No model artifact is deployed", report.Problem);
+        Assert.Null(report.Metrics);
+        Assert.Empty(report.Channels);
+    }
+
+    [Fact]
+    public void An_artifact_without_metrics_still_loads_and_reports_none()
+    {
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureDir, "iforest_fixture.json")))!.AsObject();
+        json.Remove("metrics");
+        json["metrics"] = new System.Text.Json.Nodes.JsonObject { ["precision"] = 0.5 };   // incomplete
+
+        var model = ProbeIsolationForest.Parse(json.ToJsonString(), "iforest_old");
+
+        Assert.Null(model.Metrics);
+        Assert.Equal(["Store", "Online"], model.Channels.Keys.Order(StringComparer.Ordinal).Reverse());
+    }
+
+    [Fact]
     public async Task Reading_the_panel_never_starts_a_scan()
     {
         using var pos = new PosHarness();
