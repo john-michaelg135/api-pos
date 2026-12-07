@@ -12,6 +12,8 @@ public sealed class SalesReportSubmissionOptions
     public const string MailerUrlVariable = "SALES_REPORT_MAILER_URL";
     public const string MailerSecretVariable = "SALES_REPORT_MAILER_SECRET";
     public const string SenderNameVariable = "SALES_REPORT_SENDER_NAME";
+    public const string ScheduleEnabledVariable = "SALES_REPORT_SCHEDULE_ENABLED";
+    public const string CronSecretVariable = "SALES_REPORT_CRON_SECRET";
 
     /// <summary>The shared secret must be at least this long (a random string, not a password).</summary>
     public const int MinSecretLength = 32;
@@ -29,6 +31,15 @@ public sealed class SalesReportSubmissionOptions
 
     /// <summary>Deadline for one call to the mailer (Apps Script can take several seconds).</summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(45);
+
+    /// <summary>
+    /// The daily 10 PM all-locations Sales Summary (issue #64). On unless SALES_REPORT_SCHEDULE_ENABLED is
+    /// "false"; it only runs once the owner's address and the mailer are configured too.
+    /// </summary>
+    public bool ScheduleEnabled { get; init; } = true;
+
+    /// <summary>The bearer secret of the workflow that wakes the API at 10 PM (SALES_REPORT_CRON_SECRET).</summary>
+    public string? CronSecret { get; init; }
 
     public bool HasRecipient => IsEmail(OwnerEmail);
 
@@ -64,6 +75,8 @@ public sealed class SalesReportSubmissionOptions
             MailerUrl = read(MailerUrlVariable)?.Trim(),
             MailerSecret = read(MailerSecretVariable)?.Trim(),
             SenderName = string.IsNullOrWhiteSpace(senderName) ? "Bren Raphael's POS" : senderName,
+            ScheduleEnabled = !string.Equals(read(ScheduleEnabledVariable)?.Trim(), "false", StringComparison.OrdinalIgnoreCase),
+            CronSecret = read(CronSecretVariable)?.Trim() is { Length: >= MinSecretLength } secret ? secret : null,
         };
     }
 

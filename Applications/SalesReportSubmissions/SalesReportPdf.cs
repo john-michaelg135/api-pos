@@ -16,7 +16,17 @@ public sealed record SalesReportPdfInput(
     string SignerRole,
     DateTime SignedAtUtc,
     byte[] SignaturePng,
-    string Reference);
+    string Reference,
+    DateTime? AutomaticCutoffUtc = null)
+{
+    /// <summary>
+    /// The 10 PM scheduled Sales Summary (issue #64): submitted by the POS, so the PDF names the
+    /// cutoff and "Automatically submitted by POS" and has no signer or signature.
+    /// </summary>
+    public bool IsAutomatic => AutomaticCutoffUtc.HasValue;
+
+    public string ReportName => IsAutomatic ? "Sales Summary" : "Sales Report";
+}
 
 /// <summary>
 /// The signed Sales Report as a PDF, laid out like the printed report in web-pos
@@ -67,9 +77,11 @@ public static class SalesReportPdf
         Document.Create(document => document.Page(page => Page(page, input)))
             .WithMetadata(new DocumentMetadata
             {
-                Title = $"Sales Report | {input.ScopeLabel} | {input.PeriodLabel}",
-                Author = input.SignerName,
-                Subject = $"Signed POS Sales Report {input.Reference}",
+                Title = $"{input.ReportName} | {input.ScopeLabel} | {input.PeriodLabel}",
+                Author = input.IsAutomatic ? $"{CompanyName} POS" : input.SignerName,
+                Subject = input.IsAutomatic
+                    ? $"{AutomaticLabel}: POS Sales Summary {input.Reference}"
+                    : $"Signed POS Sales Report {input.Reference}",
                 Creator = $"{CompanyName} POS",
                 Producer = $"{CompanyName} POS",
             })
@@ -87,7 +99,7 @@ public static class SalesReportPdf
         page.Content().PaddingTop(10).Element(content => Content(content, input));
         page.Footer().Row(row =>
         {
-            row.RelativeItem().Text($"{CompanyName} · Sales Report · For internal use · {input.Reference}").FontSize(7.5f).FontColor(Muted);
+            row.RelativeItem().Text($"{CompanyName} · {input.ReportName} · For internal use · {input.Reference}").FontSize(7.5f).FontColor(Muted);
             row.ConstantItem(80).AlignRight().Text(text =>
             {
                 text.DefaultTextStyle(style => style.FontSize(7.5f).FontColor(Muted));
@@ -115,9 +127,13 @@ public static class SalesReportPdf
             });
             row.RelativeItem().AlignRight().Column(title =>
             {
-                title.Item().AlignRight().Text("Sales Report").FontSize(11).Bold();
-                title.Item().AlignRight().Text(input.PeriodLabel).FontSize(7.5f).FontColor(Muted);
+                title.Item().AlignRight().Text(input.ReportName).FontSize(11).Bold();
+                title.Item().AlignRight().Text(input.AutomaticCutoffUtc is { } cutoff
+                    ? $"{input.PeriodLabel} · through the {CutoffTime(cutoff)} cutoff"
+                    : input.PeriodLabel).FontSize(7.5f).FontColor(Muted);
                 title.Item().AlignRight().Text(input.ScopeLabel).FontSize(7.5f).FontColor(Muted);
+                if (input.IsAutomatic)
+                    title.Item().AlignRight().Text(AutomaticLabel).FontSize(7.5f).SemiBold().FontColor(Primary);
             });
         });
     }
@@ -136,10 +152,12 @@ public static class SalesReportPdf
             // Details strip
             column.Item().Border(0.75f).BorderColor(Rule).Background(Tint).Padding(8).Row(row =>
             {
-                Detail(row.RelativeItem(), "Branch", input.ScopeLabel);
+                Detail(row.RelativeItem(), input.IsAutomatic ? "Scope" : "Branch", input.ScopeLabel);
+                if (input.AutomaticCutoffUtc is { } cutoff)
+                    Detail(row.RelativeItem(), "Reporting window", $"{input.PeriodLabel}, 12:00 AM up to {CutoffTime(cutoff)} (Asia/Manila)");
                 Detail(row.RelativeItem(), "Compared with",
                     data.PreviousFrom.HasValue ? Period(data.PreviousFrom, data.PreviousTo) : "—");
-                Detail(row.RelativeItem(), "Prepared by", input.SignerName);
+                Detail(row.RelativeItem(), input.IsAutomatic ? "Submitted by" : "Prepared by", input.IsAutomatic ? AutomaticLabel : input.SignerName);
                 Detail(row.RelativeItem(), "Generated", ManilaTime(data.GeneratedAt));
             });
 
@@ -614,6 +632,23 @@ public static class SalesReportPdf
                 }
             });
 
+            if (input.AutomaticCutoffUtc is { } cutoff)
+            {
+                // No signer and no signature: the POS scheduler issued it.
+                column.Item().PaddingTop(22).Border(0.75f).BorderColor(Rule).Background(PrimaryTint).Padding(8).Column(auto =>
+                {
+                    auto.Item().Text(AutomaticLabel).SemiBold().FontSize(9.5f).FontColor(Primary);
+                    auto.Item().PaddingTop(3).Text(
+                        $"The POS scheduler generated and submitted this Sales Summary for {input.ScopeLabel.ToLowerInvariant()} " +
+                        $"covering {input.PeriodLabel} from 12:00 AM up to, but excluding, the {CutoffTime(cutoff)} cutoff (Asia/Manila). " +
+                        "It was not reviewed or signed by a person. Activity after the cutoff belongs to the same day in the full-day Sales Summary.")
+                        .FontSize(8).FontColor(Muted);
+                    auto.Item().PaddingTop(3).Text($"Generated {ManilaTime(input.SignedAtUtc)} (Asia/Manila)").FontSize(7.5f).FontColor(Muted);
+                });
+                column.Item().PaddingTop(8).Text($"Submission reference {input.Reference}").FontSize(7.5f).FontColor(Muted);
+                return;
+            }
+
             column.Item().PaddingTop(22).Row(row =>
             {
                 row.Spacing(20);
@@ -733,6 +768,12 @@ public static class SalesReportPdf
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Manila);
 
     private static string ManilaDate(DateTime utc, string format) => ToManila(utc).ToString(format, Ph);
+
+    /// <summary>Shown wherever the POS, not a person, submitted the report.</summary>
+    public const string AutomaticLabel = "Automatically submitted by POS";
+
+    /// <summary>"10:00 PM", the cutoff's Manila time of day.</summary>
+    public static string CutoffTime(DateTime utc) => ToManila(utc).ToString("h:mm tt", Ph);
 
     public static string ManilaTime(DateTime utc) => ToManila(utc).ToString("MMM d, yyyy, h:mm tt", Ph);
 

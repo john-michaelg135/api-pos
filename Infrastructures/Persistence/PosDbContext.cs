@@ -365,6 +365,11 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.ErrorCode).HasMaxLength(40);
             entity.Property(e => e.Error).HasMaxLength(500);
             entity.Property(e => e.Version).IsConcurrencyToken();
+            // Issue #64: one scheduled (10 PM) submission per Manila report date, however many workers try.
+            entity.Property(e => e.Source).IsRequired().HasMaxLength(20).HasDefaultValue(SalesReportSubmissionSource.Manual);
+            entity.HasIndex(e => e.ScheduledFor).IsUnique()
+                .HasFilter("\"ScheduledFor\" IS NOT NULL")
+                .HasDatabaseName(SalesReportSubmissionIndexes.ScheduledFor);
         });
 
         // ── CartItem (Sprint 3 — CRMS read endpoint) ──
@@ -746,6 +751,7 @@ public static class GcashEvidenceIndexes
 public static class SalesReportSubmissionIndexes
 {
     public const string ConfirmationKey = "IX_SalesReportSubmissions_ConfirmationKey";
+    public const string ScheduledFor = "IX_SalesReportSubmissions_ScheduledFor";
 }
 
 /// <summary>The constraint that keeps one starting-cash shift per branch and business day.</summary>

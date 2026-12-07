@@ -72,3 +72,50 @@ public class SalesReportSubmissionSettingsDto
     /// <summary>What to do when <see cref="Ready"/> is false.</summary>
     public string? Message { get; set; }
 }
+
+/// <summary>One daily 10 PM Sales Summary the POS submitted (or is submitting) to the owner (issue #64).</summary>
+public class ScheduledSalesSummaryDto
+{
+    /// <summary>The Manila report date, yyyy-MM-dd.</summary>
+    public string ReportDate { get; set; } = string.Empty;
+
+    /// <summary>"December 7, 2026".</summary>
+    public string DateLabel { get; set; } = string.Empty;
+
+    /// <summary>The exclusive cutoff (10:00 PM Manila), as UTC.</summary>
+    public DateTime CutoffAt { get; set; }
+
+    public string Reference { get; set; } = string.Empty;
+
+    /// <summary>Pending, Sending, Sent, Failed or Uncertain.</summary>
+    public string Status { get; set; } = string.Empty;
+    public int Attempts { get; set; }
+    public DateTime? LastAttemptAt { get; set; }
+    public DateTime? GeneratedAt { get; set; }
+    public DateTime? SentAt { get; set; }
+
+    /// <summary>Set once the PDF has been generated.</summary>
+    public int? Transactions { get; set; }
+    public decimal? NetSales { get; set; }
+
+    /// <summary>report_failed, render_failed, or a mailer code (see SalesReportSubmissionDto).</summary>
+    public string? ErrorCode { get; set; }
+    public string? Error { get; set; }
+}
+
+/// <summary>The daily auto-submission's setup and its latest runs, newest first.</summary>
+public class ScheduledSalesSummaryStatusDto
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>Why it is not running, when <see cref="Enabled"/> is false.</summary>
+    public string? Message { get; set; }
+    public string? Recipient { get; set; }
+    public string CutoffTime { get; set; } = "10:00 PM";
+    public string TimeZone { get; set; } = "Asia/Manila";
+    public string Scope { get; set; } = "All Locations";
+
+    /// <summary>The next cutoff, as UTC.</summary>
+    public DateTime NextRunAt { get; set; }
+    public List<ScheduledSalesSummaryDto> Runs { get; set; } = [];
+}

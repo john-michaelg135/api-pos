@@ -44,7 +44,7 @@ public class SalesReportSubmission
     public byte[]? Pdf { get; set; }
     public string? Body { get; set; }
 
-    /// <summary>Sending, Sent, Failed or Uncertain (see SalesReportSubmissionStatus).</summary>
+    /// <summary>Pending (scheduled only), Sending, Sent, Failed or Uncertain (see SalesReportSubmissionStatus).</summary>
     public string Status { get; set; } = string.Empty;
     public int Attempts { get; set; }
     public string? GmailMessageId { get; set; }
@@ -57,10 +57,37 @@ public class SalesReportSubmission
 
     /// <summary>Changes on every update, so two requests can't both start a send.</summary>
     public Guid Version { get; set; }
+
+    /// <summary>Manual (a manager signed it) or Scheduled (the POS submitted it at 10 PM; issue #64).</summary>
+    public string Source { get; set; } = SalesReportSubmissionSource.Manual;
+
+    /// <summary>Scheduled only: the Manila report date. One scheduled submission per date.</summary>
+    public DateOnly? ScheduledFor { get; set; }
+
+    /// <summary>Scheduled only: the exclusive cutoff (10 PM Manila, as UTC) the report runs up to.</summary>
+    public DateTime? CutoffAt { get; set; }
+
+    /// <summary>Scheduled only: when the PDF was generated (kept apart from the send times).</summary>
+    public DateTime? GeneratedAt { get; set; }
+
+    /// <summary>When the last generation or send attempt started.</summary>
+    public DateTime? LastAttemptAt { get; set; }
+}
+
+public static class SalesReportSubmissionSource
+{
+    /// <summary>A Manager or General Manager reviewed, signed and submitted it.</summary>
+    public const string Manual = "Manual";
+
+    /// <summary>The POS scheduler submitted it, unsigned, at the daily cutoff.</summary>
+    public const string Scheduled = "Scheduled";
 }
 
 public static class SalesReportSubmissionStatus
 {
+    /// <summary>Scheduled only: due (or waiting for its cutoff); the PDF hasn't been generated yet.</summary>
+    public const string Pending = "Pending";
+
     /// <summary>A send is in progress.</summary>
     public const string Sending = "Sending";
 

@@ -114,6 +114,13 @@ services:
         sync: false
       - key: SALES_REPORT_MAILER_SECRET
         sync: false
+      # The all-locations Sales Summary is auto-submitted daily at 10 PM Manila once the three values
+      # above are set (issue #64). "false" turns it off. The wake-up workflow's secret (32+ characters),
+      # the same value as the SALES_REPORT_CRON_SECRET repository secret.
+      - key: SALES_REPORT_SCHEDULE_ENABLED
+        value: "true"
+      - key: SALES_REPORT_CRON_SECRET
+        sync: false
 
       # ── Lalamove courier tracking (issue #31; see LALAMOVE-TRACKING.md) ──
       # Keep false for the demo. Only "true" turns it on; missing or false = manual tracking link,

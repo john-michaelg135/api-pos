@@ -1,0 +1,43 @@
+name: Daily Sales Summary
+
+# Wakes api-pos at 10:00 PM Philippine time (14:00 UTC) so it submits the all-locations Sales Summary to the
+# owner (issue #64; SALES-REPORT-EMAIL.md). The API also runs the schedule itself every minute while awake;
+# this call matters because the free Render instance sleeps. GitHub can start a scheduled run late: a late
+# call still reports that date up to its own 10 PM cutoff, and the later wake-ups below catch up a missed or
+# failed run with the same reference. Calling it when nothing is due does nothing.
+# Needs two repository secrets: POS_API_URL (the api-pos base URL; PROBE_API_URL is used if it is unset)
+# and SALES_REPORT_CRON_SECRET (same value as on the server).
+on:
+  schedule:
+    - cron: "0 14 * * *"  # 10:00 PM Manila
+    - cron: "30 14 * * *" # 10:30 PM: retries, if the first attempt failed
+    - cron: "0 23 * * *"  # 7:00 AM next morning: recovery for a night the instance never woke
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sales-summary-schedule
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Submit what is due
+        env:
+          POS_API_URL: ${{ secrets.POS_API_URL }}
+          PROBE_API_URL: ${{ secrets.PROBE_API_URL }}
+          SALES_REPORT_CRON_SECRET: ${{ secrets.SALES_REPORT_CRON_SECRET }}
+        run: |
+          API_URL="${POS_API_URL:-$PROBE_API_URL}"
+          if [ -z "$API_URL" ] || [ -z "$SALES_REPORT_CRON_SECRET" ]; then
+            echo "::error::Set the POS_API_URL (or PROBE_API_URL) and SALES_REPORT_CRON_SECRET repository secrets."
+            exit 1
+          fi
+          # The free Render instance may be asleep: retry while it wakes up.
+          curl --fail-with-body --silent --show-error --retry 3 --retry-delay 30 --retry-all-errors --max-time 600 \
+            -X POST "${API_URL%/}/api-pos/sales-summary-schedule/run" \
+            -H "Authorization: Bearer ${SALES_REPORT_CRON_SECRET}"
