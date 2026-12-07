@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Applications.Interfaces;
 using Api.Contracts.Inventory;
+using Api.Contracts.StockAdjustment;
 using Api.Middlewares;
 
 namespace Api.Controllers;
@@ -60,6 +61,7 @@ public class InventoryController : ControllerBase
     [HttpGet("stock/{locationId:int}/signers")]
     public async Task<IActionResult> GetStockLossSigners(
         int locationId,
+        [FromQuery] string? reason,
         [FromServices] ILocationService locations,
         [FromServices] IPortalUserDirectory directory,
         CancellationToken cancellationToken)
@@ -76,7 +78,11 @@ public class InventoryController : ControllerBase
         try
         {
             var users = await directory.ListEligiblePosUsersAsync(cancellationToken);
-            return Ok(users.Where(user => assignedIds.Contains(user.Id))
+            // Expired and spoiled losses are verified by someone else, so the recording manager isn't offered.
+            var selfId = StockLossSigners.RoleFor(reason) == StockLossSigners.VerifiedBy
+                ? HttpContext.GetCurrentUser()?.PortalUserId
+                : null;
+            return Ok(users.Where(user => assignedIds.Contains(user.Id) && (selfId is null || user.Id != selfId))
                 .Select(user => $"{user.FirstName} {user.LastName}".Trim())
                 .Where(name => name.Length > 0).Distinct().OrderBy(name => name).ToArray());
         }

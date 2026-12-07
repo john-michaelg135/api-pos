@@ -17,9 +17,11 @@ public class StockAdjustmentService : IStockAdjustmentService
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly IAuditLogService _auditLogService;
     private readonly IPosStaffIdentity _staff;
+    private readonly IPortalUserDirectory? _directory;
 
-    public StockAdjustmentService(PosDbContext db, IInventoryService inventoryService, IHttpContextAccessor httpContextAccessor, IAuditLogService auditLogService, IPosStaffIdentity staff)
+    public StockAdjustmentService(PosDbContext db, IInventoryService inventoryService, IHttpContextAccessor httpContextAccessor, IAuditLogService auditLogService, IPosStaffIdentity staff, IPortalUserDirectory? directory = null)
     {
+        _directory = directory;
         _db = db;
         _inventoryService = inventoryService;
         _httpContextAccessor = httpContextAccessor;
@@ -197,6 +199,12 @@ public class StockAdjustmentService : IStockAdjustmentService
             throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField, "The signer's name must not exceed 100 characters.");
         if (signerName.IndexOfAny(['<', '>']) >= 0)
             throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField, "HTML tags are not allowed.");
+        // Expired and spoiled stock needs someone other than the recording manager to verify it, so a manager
+        // can't write off sellable stock as expired and sign for it themselves. Person responsible (Damaged,
+        // Mishandled) may still be the manager.
+        if (StockLossSigners.RoleFor(reason) == StockLossSigners.VerifiedBy && await IsRecorderAsync(signerName))
+            throw new StockLossEvidenceException(StockLossEvidenceException.SignerNameField,
+                $"You can't verify a loss you are recording. Ask another employee to confirm the stock {(reason == StockLossReasons.Spoiled ? "spoiled" : "expired")} and sign.");
         var (signature, signatureError) = SignatureImage.Parse(dto.Signature);
         if (signature is null)
             throw new StockLossEvidenceException(StockLossEvidenceException.SignatureField, signatureError!);
@@ -314,6 +322,31 @@ public class StockAdjustmentService : IStockAdjustmentService
         await _db.StockLossSignatures
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.AdjustmentId == lossId && s.Adjustment!.AdjustmentType == InventoryService.StockLossType);
+
+    /// <summary>Whether a signer name is the signed-in user's own: their Portal name, display name or username.</summary>
+    private async Task<bool> IsRecorderAsync(string signerName)
+    {
+        var user = _httpContextAccessor.HttpContext?.GetCurrentUser();
+        if (user is null) return false;
+        var names = new List<string?> { user.DisplayName, user.Username };
+        if (_directory is not null && !string.IsNullOrWhiteSpace(user.PortalUserId))
+        {
+            try
+            {
+                var self = await _directory.FindEligiblePosUserAsync(user.PortalUserId, CancellationToken.None);
+                if (self is not null) names.Add($"{self.FirstName} {self.LastName}");
+            }
+            catch (Exception)
+            {
+                // The directory being down doesn't block the loss; the display name check still applies.
+            }
+        }
+        var signer = NormalizeName(signerName);
+        return names.Any(name => !string.IsNullOrWhiteSpace(name) && NormalizeName(name!) == signer);
+    }
+
+    private static string NormalizeName(string name) =>
+        string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
     private static string SignerNoun(string reason) =>
         StockLossSigners.RoleFor(reason) == StockLossSigners.VerifiedBy ? "person who verified the loss" : "person responsible";

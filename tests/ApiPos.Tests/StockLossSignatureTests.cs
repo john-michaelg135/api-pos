@@ -3,6 +3,7 @@ using System.IO.Compression;
 using Api.Contracts.StockAdjustment;
 using Api.Controllers;
 using Api.Middlewares;
+using Applications.Interfaces;
 using Applications.Services;
 using Applications.StockLosses;
 using Domains.Entities;
@@ -244,6 +245,78 @@ public class StockLossSignatureTests
         var problem = Assert.IsType<ValidationProblemDetails>(Assert.IsAssignableFrom<ObjectResult>(result).Value);
         Assert.Contains("blank", Assert.Single(problem.Errors[StockLossEvidenceException.SignatureField]));
         Assert.Equal(20, pos.Db.Stocks.Single().Quantity);
+    }
+
+    // ── The recording manager can't verify their own expired or spoiled loss ──
+
+    [Theory]
+    [InlineData(StockLossReasons.Expired, "Ana Reyes")]
+    [InlineData(StockLossReasons.Spoiled, "  ana   REYES ")]
+    [InlineData(StockLossReasons.Expired, "portal-user-42")] // the username
+    public async Task The_recording_manager_cannot_verify_an_expired_or_spoiled_loss(string reason, string signer)
+    {
+        using var pos = new PosHarness();
+        Seed(pos, stock: 20);
+        pos.SignIn(Manager);
+
+        var error = await Assert.ThrowsAsync<StockLossEvidenceException>(() => Service(pos).RecordStockLossAsync(Loss(reason, signer: signer)));
+
+        Assert.Equal(StockLossEvidenceException.SignerNameField, error.Field);
+        Assert.Equal(20, pos.Db.Stocks.Single().Quantity);
+        Assert.Empty(pos.Db.StockAdjustments);
+    }
+
+    [Fact]
+    public async Task The_recording_manager_is_matched_by_their_portal_name_too()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        pos.SignIn(Manager);
+        var directory = new FakeStaffDirectory(new PortalPosUser("portal-user-42", "ana", "Anastasia", "Reyes", "ana@example.com", "Manager"));
+        var service = new StockAdjustmentService(pos.Db, new InventoryService(pos.Db, pos.Accessor, null!, pos.Audit), pos.Accessor, pos.Audit, new FakeStaffIdentity(pos.Accessor), directory);
+
+        await Assert.ThrowsAsync<StockLossEvidenceException>(() => service.RecordStockLossAsync(Loss(StockLossReasons.Spoiled, signer: "Anastasia Reyes")));
+        Assert.Empty(pos.Db.StockAdjustments);
+    }
+
+    [Theory]
+    [InlineData(StockLossReasons.Damaged)]
+    [InlineData(StockLossReasons.Mishandled)]
+    public async Task The_recording_manager_may_still_be_the_person_responsible(string reason)
+    {
+        using var pos = new PosHarness();
+        Seed(pos, stock: 20);
+        pos.SignIn(Manager);
+
+        await Service(pos).RecordStockLossAsync(Loss(reason, signer: "Ana Reyes"));
+
+        Assert.Equal("Ana Reyes", pos.Db.StockAdjustments.Single().SignerName);
+        Assert.Equal(18, pos.Db.Stocks.Single().Quantity);
+    }
+
+    [Theory]
+    [InlineData(StockLossReasons.Expired, false)]
+    [InlineData(StockLossReasons.Spoiled, false)]
+    [InlineData(StockLossReasons.Mishandled, true)]
+    [InlineData(null, true)]
+    public async Task The_signer_list_leaves_out_the_manager_only_for_expired_and_spoiled(string? reason, bool listsManager)
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        pos.SignIn(Manager);
+        var directory = new FakeStaffDirectory(
+            new PortalPosUser("portal-user-42", "ana", "Ana", "Reyes", "ana@example.com", "Manager"),
+            new PortalPosUser("portal-cashier-7", "dina", "Dina", "Cruz", "dina@example.com", "Cashier"));
+        var controller = new InventoryController(new InventoryService(pos.Db, pos.Accessor, null!, pos.Audit))
+        {
+            ControllerContext = new ControllerContext { HttpContext = pos.Accessor.HttpContext! },
+        };
+
+        var result = await controller.GetStockLossSigners(8, reason, new LocationService(pos.Db, pos.Audit), directory, CancellationToken.None);
+
+        var names = Assert.IsType<string[]>(Assert.IsType<OkObjectResult>(result).Value);
+        Assert.Contains("Dina Cruz", names);
+        Assert.Equal(listsManager, names.Contains("Ana Reyes"));
     }
 
     [Fact]
