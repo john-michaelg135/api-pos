@@ -264,7 +264,6 @@ public class SpecializedReportsTests
         // Ana: ₱950 sold today less the ₱20 return of her earlier sale. The approver (Mira) earns nothing.
         Assert.Equal(("Ana Cruz", 950m, 20m, 930m, 1), (ana.Employee, ana.Sales, ana.Returns, ana.NetSales, ana.Transactions));
         Assert.Equal(12m, ana.HoursWorked);
-        Assert.Null(ana.Upsells);
         Assert.Equal((250m, 1), (employees.Unattributed.NetSales, employees.Unattributed.Transactions));
         Assert.Equal(1180m, employees.TotalNetSales);
 

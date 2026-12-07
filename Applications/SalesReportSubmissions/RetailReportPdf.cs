@@ -293,15 +293,15 @@ public static class RetailReportPdf
         var lines = rows.Select(r => new[]
         {
             r.Rank.ToString(Ph), r.Employee, r.Branch, P(r.Sales), D(r.Returns), P(r.NetSales), C(r.Transactions),
-            P(r.AverageTransaction), r.HoursWorked is { } h ? h.ToString("0.0", Ph) : "Unavailable", r.Upsells is { } u ? C(u) : "Unavailable",
+            P(r.AverageTransaction), r.HoursWorked is { } h ? h.ToString("0.0", Ph) : "Unavailable",
         }).ToList();
         if (un != null)
-            lines.Add(["—", "Unattributed", string.Empty, P(un.Sales), D(un.Returns), P(un.NetSales), C(un.Transactions), string.Empty, string.Empty, string.Empty]);
+            lines.Add(["—", "Unattributed", string.Empty, P(un.Sales), D(un.Returns), P(un.NetSales), C(un.Transactions), string.Empty, string.Empty]);
         var net = totalNet ?? rows.Sum(r => r.NetSales) + (un?.NetSales ?? 0);
         var tx = totalTx ?? rows.Sum(r => r.Transactions) + (un?.Transactions ?? 0);
         return new("Employees", "Ranked by net sales; the total agrees with the Sales Summary's net sales",
-            ["Rank", "Employee", "Branch", "Sales", "Returns", "Net sales", "Transactions", "Avg transaction", "Hours", "Upsells"],
-            R(10, 1, 2), lines, ["Total", string.Empty, string.Empty, string.Empty, string.Empty, P(net), C(tx), string.Empty, string.Empty, string.Empty],
+            ["Rank", "Employee", "Branch", "Sales", "Returns", "Net sales", "Transactions", "Avg transaction", "Hours"],
+            R(9, 1, 2), lines, ["Total", string.Empty, string.Empty, string.Empty, string.Empty, P(net), C(tx), string.Empty, string.Empty],
             "No sales in this period.");
     }
 
