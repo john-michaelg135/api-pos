@@ -1,0 +1,23 @@
+name: Probe API warm-up
+
+on:
+  schedule:
+    # 05:55 daily and 01:55 Sunday in Asia/Manila.
+    - cron: "55 21 * * *"
+    - cron: "55 17 * * 6"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  warmup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Wake the API through its health endpoint
+        env:
+          PROBE_API_URL: ${{ secrets.PROBE_API_URL }}
+        run: |
+          curl --fail --silent --show-error --output /dev/null \
+            --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 5 --retry-all-errors \
+            "${PROBE_API_URL%/}/health"
