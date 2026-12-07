@@ -591,6 +591,10 @@ public class ProbeAnomalyTests
             report.Channels.Select(c => (c.Segment, c.Trained, c.TrainingOrders)));
         Assert.Equal(40, report.MinTrainingOrders);
         Assert.Equal(new ProbeModelReviews(modelAlerts.Count - 1, 1, 0), report.Reviews);
+        // The scanner already used this model and replayed history with it (issue #53).
+        Assert.Equal("iforest_fixture", report.Scan.ScannedWithArtifactId);
+        Assert.True(report.Scan.HistoryReplayed);
+        Assert.False(report.Scan.Failing);
 
         // Review counts follow the viewer's branches; the training figures don't change.
         var cainta = Value<ProbeModelReport>(await Controller(pos, "mgr-c", "Manager", Cainta).GetAnomalyModel(store));
@@ -609,6 +613,49 @@ public class ProbeAnomalyTests
         Assert.Contains("No model artifact is deployed", report.Problem);
         Assert.Null(report.Metrics);
         Assert.Empty(report.Channels);
+    }
+
+    [Fact]
+    public async Task A_new_model_reports_that_its_history_replay_is_still_to_come()
+    {
+        using var pos = new PosHarness();
+        // The last replay used an older model; the newly deployed one hasn't been scanned yet.
+        pos.Db.ProbeAnomalyScanStates.Add(new ProbeAnomalyScanState
+        {
+            Id = ProbeAnomalyScanner.StateId, HistoryScannedAt = DateTime.UtcNow, HistoryModelArtifactId = "iforest_older",
+            HistoryEngineVersion = ProbeAnomalyEngine.EngineVersion, ModelArtifactId = "iforest_older", LastSuccessAt = DateTime.UtcNow,
+        });
+        pos.Db.SaveChanges();
+
+        var report = Value<ProbeModelReport>(await Controller(pos, "gm-1", "General Manager").GetAnomalyModel(DeployedModel()));
+
+        Assert.Equal("iforest_fixture", report.ArtifactId);
+        Assert.Equal("iforest_older", report.Scan.ScannedWithArtifactId);
+        Assert.False(report.Scan.HistoryReplayed);
+    }
+
+    [Fact]
+    public async Task The_retraining_workflow_checks_the_model_with_the_scheduler_secret_only()
+    {
+        using var pos = new PosHarness();
+        var store = DeployedModel();
+        ProbeModelCheckController Check(string? authorization)
+        {
+            var http = new DefaultHttpContext();
+            if (authorization is not null) http.Request.Headers.Authorization = authorization;
+            return new ProbeModelCheckController(new ProbeAnomalyAlertService(pos.Db), store, new ProbeOptions { CronSecret = "s3cret" })
+            {
+                ControllerContext = new ControllerContext { HttpContext = http },
+            };
+        }
+
+        Assert.IsType<UnauthorizedResult>(await Check(null).Get());
+        Assert.IsType<UnauthorizedResult>(await Check("Bearer wrong").Get());
+
+        var report = Value<ProbeModelReport>(await Check("Bearer s3cret").Get());
+        Assert.True(report.Deployed);
+        Assert.Equal("iforest_fixture", report.ArtifactId);
+        Assert.Equal(["Store", "Online"], report.Channels.Where(c => c.Trained).Select(c => c.Segment));
     }
 
     [Fact]

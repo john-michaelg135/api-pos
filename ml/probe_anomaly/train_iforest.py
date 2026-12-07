@@ -22,6 +22,7 @@ Usage (from api-pos):
     python -m ml.probe_anomaly.train_iforest                      # reads DATABASE_URL (or POSTGRES_* vars)
     python -m ml.probe_anomaly.train_iforest --orders-json history.json --as-of 2026-12-01T00:00:00Z
 Options: --contamination 0.01  --out-dir DIR  --pickle (also write a scikit-learn .pkl for migration checks)
+         --summary-json FILE (counts and outcome for the scheduled run's summary; never order records)
 Exit code 3: no channel had enough orders, nothing saved.
 """
 
@@ -107,6 +108,22 @@ def load_orders(args, as_of: datetime) -> pd.DataFrame:
         conn.close()
 
 
+def channel_counts(orders: pd.DataFrame) -> dict[str, int]:
+    """Eligible orders per channel in the window, every channel listed."""
+    if orders.empty:
+        return {seg: 0 for seg in SEGMENTS}
+    return {seg: int((orders["segment"] == seg).sum()) for seg in SEGMENTS}
+
+
+def write_summary(path: str | None, summary: dict) -> None:
+    """Counts and outcome only, for .github/workflows/probe-model-training.yml. No order records, no connection details."""
+    if not path:
+        return
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+
 def train(orders: pd.DataFrame, contamination: float):
     segments, exported = {}, {}
     all_true, all_pred = [], []
@@ -151,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", help="Model directory. Default: PROBE_ANOMALY_MODEL_DIR or api-pos/probe-models.")
     parser.add_argument("--artifact-id", help="Name of the artifact. Default: iforest_<UTC stamp>.")
     parser.add_argument("--pickle", action="store_true", help="Also write the scikit-learn objects (.pkl) for migration checks.")
+    parser.add_argument("--summary-json", help="Also write the run's counts and outcome (no order records) to this file.")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -163,9 +181,28 @@ def main(argv: list[str] | None = None) -> int:
     orders = load_orders(args, as_of)
     print(f"Loaded {len(orders):,} orders")
 
+    counts = channel_counts(orders)
+    summary = {
+        "outcome": "skipped",
+        "window_start": (as_of - timedelta(days=TRAINING_DAYS)).isoformat(),
+        "window_end": as_of.isoformat(),
+        "training_days": TRAINING_DAYS,
+        "min_training_orders": MIN_TRAINING_ORDERS,
+        "contamination": contamination,
+        "orders_loaded": int(len(orders)),
+        "channels": [
+            {"segment": seg, "label": SEGMENT_LABEL[seg], "orders": counts[seg], "trained": False}
+            for seg in SEGMENTS
+        ],
+        "artifact_id": None,
+        "artifact_file": None,
+        "metrics": None,
+    }
+
     segments, exported, all_true, all_pred = train(orders, contamination)
     if not segments:
         print("\nNo channel had enough orders to train a model. Nothing saved.")
+        write_summary(args.summary_json, summary)
         return 3
 
     cm = confusion_matrix(all_true, all_pred, labels=[0, 1])
@@ -198,6 +235,16 @@ def main(argv: list[str] | None = None) -> int:
     pending.replace(path)
     print(f"\nArtifact {artifact_id} saved to {path}")
     print(f"Channels: {', '.join(sorted(exported))}")
+
+    summary.update({
+        "outcome": "trained",
+        "artifact_id": artifact_id,
+        "artifact_file": path.name,
+        "metrics": {k: metrics[k] for k in ("precision", "recall", "f1_score")},
+    })
+    for channel in summary["channels"]:
+        channel["trained"] = channel["segment"] in exported
+    write_summary(args.summary_json, summary)
 
     if args.pickle:
         pkl = out_dir / f"{artifact_id}.pkl"

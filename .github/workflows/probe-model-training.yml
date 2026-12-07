@@ -1,0 +1,335 @@
+name: Probe model training
+
+# Retrains Probe's anomaly model (issue #53) every Sunday at 02:00 Philippine time (Saturday 18:00 UTC), publishes the
+# verified artifact to probe-models/ on main, lets Render deploy it, then checks the API is using it.
+# Runbook, secrets, pausing the schedule and rollback: PROBE-ANOMALY-ALERTS.md, "Automatic retraining".
+#
+# Jobs: train -> publish -> deploy. Each failure stops before the next stage, and the API keeps the model it has.
+# "Re-run failed jobs" retries publish/deploy with the SAME artifact the train job verified (it is kept as a
+# workflow artifact). Run it by hand with deploy_only_artifact_id to redeploy and verify a model already on main.
+on:
+  schedule:
+    - cron: "0 18 * * 6"
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: "End of the training window (ISO time, UTC). Empty = now."
+        required: false
+        default: ""
+      deploy_only_artifact_id:
+        description: "Skip training: redeploy and verify this artifact already in probe-models/ on main (retry or rollback)."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Scheduled and manual runs queue behind each other, so two runs never publish competing artifacts.
+concurrency:
+  group: probe-model-training
+  cancel-in-progress: false
+
+env:
+  DEPLOY_BRANCH: main
+
+jobs:
+  train:
+    if: ${{ github.event_name == 'schedule' || inputs.deploy_only_artifact_id == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      outcome: ${{ steps.check.outputs.outcome }}
+      artifact_id: ${{ steps.check.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_BRANCH }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ml/requirements.txt
+
+      - name: Install the trainer's dependencies
+        run: python -m pip install --disable-pip-version-check -r ml/requirements.txt
+
+      - name: Hide the database address in logs
+        env:
+          DATABASE_URL: ${{ secrets.PROBE_TRAINING_DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Secret PROBE_TRAINING_DATABASE_URL is not set (read-only POS database connection string)."
+            exit 1
+          fi
+          # The whole secret is masked already; also mask its parts in case a driver error quotes them.
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+          u = urlsplit(os.environ["DATABASE_URL"])
+          for part in (u.hostname, u.username, u.password):
+              if part:
+                  print(f"::add-mask::{part}")
+          PY
+
+      - name: Train
+        id: train
+        env:
+          DATABASE_URL: ${{ secrets.PROBE_TRAINING_DATABASE_URL }}
+          AS_OF: ${{ inputs.as_of }}
+        run: |
+          # An empty directory outside the checkout: a failed or skipped run can't pick up an older file.
+          out="$RUNNER_TEMP/probe-model"
+          rm -rf "$out" && mkdir -p "$out"
+          args=(--out-dir "$out" --summary-json "$RUNNER_TEMP/probe-summary.json")
+          if [ -n "$AS_OF" ]; then args+=(--as-of "$AS_OF"); fi
+          set +e
+          python -m ml.probe_anomaly.train_iforest "${args[@]}"
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then
+            echo "::error::Training failed (exit code $code). Nothing is published; the API keeps its current model."
+            exit "$code"
+          fi
+
+      - name: Check the new artifact
+        id: check
+        env:
+          EXIT_CODE: ${{ steps.train.outputs.exit_code }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          out = Path(os.environ["RUNNER_TEMP"]) / "probe-model"
+          summary = json.loads((Path(os.environ["RUNNER_TEMP"]) / "probe-summary.json").read_text(encoding="utf-8"))
+          files = sorted(out.glob("iforest_*.json"))
+
+          def emit(**kv):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  for k, v in kv.items():
+                      f.write(f"{k}={v}\n")
+
+          if os.environ["EXIT_CODE"] == "3":
+              if files:
+                  sys.exit("::error::The trainer skipped but left a model file; nothing is published.")
+              print("No channel had enough orders: run skipped, the API keeps its current model.")
+              emit(outcome="skipped", artifact_id="")
+              sys.exit(0)
+
+          if len(files) != 1:
+              sys.exit(f"::error::Expected exactly one new iforest_*.json, found {len(files)}; nothing is published.")
+          artifact = json.loads(files[0].read_text(encoding="utf-8"))
+          artifact_id = artifact.get("artifact_id")
+          trained = [s for s, seg in (artifact.get("segments") or {}).items() if seg.get("forest")]
+          problems = []
+          if artifact.get("version") != 2: problems.append(f"version {artifact.get('version')} (expected 2)")
+          if not artifact_id: problems.append("no artifact_id")
+          elif files[0].stem != artifact_id: problems.append(f"file {files[0].name} does not match artifact_id {artifact_id}")
+          if artifact_id != summary.get("artifact_id"): problems.append("summary and artifact disagree on the ID")
+          if not trained: problems.append("no trained channel")
+          if problems:
+              sys.exit("::error::Artifact rejected: " + "; ".join(problems) + ". Nothing is published.")
+          print(f"Verified {artifact_id}: channels {', '.join(sorted(trained))}")
+          emit(outcome="trained", artifact_id=artifact_id)
+          PY
+
+      - name: Training summary
+        if: ${{ always() }}
+        env:
+          EXIT_CODE: ${{ steps.train.outputs.exit_code }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "probe-summary.json"
+          print("## Probe model training\n")
+          if not path.exists():
+              code = os.environ.get("EXIT_CODE") or "not reached"
+              print(f"**Training failed** (exit code {code}) before it produced a summary: database, dependency or export check. "
+                    "Nothing was published; the API keeps its current model. See the Train step's log.")
+              raise SystemExit
+          s = json.loads(path.read_text(encoding="utf-8"))
+          print(f"- Training window: {s['window_start'][:10]} to {s['window_end'][:10]} ({s['training_days']} days, UTC)")
+          print(f"- Orders loaded: {s['orders_loaded']:,}; a channel needs {s['min_training_orders']}")
+          print(f"- Outcome: **{s['outcome']}**" + (f", artifact `{s['artifact_id']}`" if s.get("artifact_id") else ""))
+          if s.get("metrics"):
+              m = s["metrics"]
+              print(f"- Agreement with proxy labels: precision {m['precision']:.3f}, recall {m['recall']:.3f}, F1 {m['f1_score']:.3f}")
+          print("\n| Channel | Eligible orders | Model |\n|---|---:|---|")
+          for c in s["channels"]:
+              print(f"| {c['label']} | {c['orders']:,} | {'trained' if c['trained'] else 'skipped: rules and statistics only'} |")
+          if s["outcome"] == "skipped":
+              print("\nNo channel had enough orders. Nothing was published; the API keeps its current model.")
+          PY
+
+      - name: Keep the verified artifact for publish and retries
+        if: ${{ steps.check.outputs.outcome == 'trained' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-model
+          path: ${{ runner.temp }}/probe-model/${{ steps.check.outputs.artifact_id }}.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: train
+    if: ${{ needs.train.outputs.outcome == 'trained' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.push.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_BRANCH }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: probe-model
+          path: ${{ runner.temp }}/probe-model
+
+      - name: Commit the model to probe-models/ on main
+        id: push
+        env:
+          ARTIFACT_ID: ${{ needs.train.outputs.artifact_id }}
+        run: |
+          src="$RUNNER_TEMP/probe-model/$ARTIFACT_ID.json"
+          dest="probe-models/$ARTIFACT_ID.json"
+          test -f "$src" || { echo "::error::Verified artifact $ARTIFACT_ID is missing from the workflow artifact."; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch --quiet origin "$DEPLOY_BRANCH"
+            git reset --quiet --hard "origin/$DEPLOY_BRANCH"
+            if [ -f "$dest" ] && cmp -s "$src" "$dest"; then
+              echo "$ARTIFACT_ID is already on $DEPLOY_BRANCH (a retry); not committing again."
+              echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cp "$src" "$dest"
+            git add "$dest"
+            git commit --quiet -m "chore(probe): publish anomaly model $ARTIFACT_ID" \
+              -m "Trained by the Probe model training workflow, run ${GITHUB_RUN_ID} (issue #53)."
+            if git push --quiet origin "HEAD:$DEPLOY_BRANCH"; then
+              echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              echo "Published $dest in $(git rev-parse --short HEAD)."
+              exit 0
+            fi
+            echo "::warning::Push attempt $attempt was rejected ($DEPLOY_BRANCH moved); retrying on the new head."
+            sleep $((attempt * 5))
+          done
+          echo "::error::Publication failed: could not push $dest to $DEPLOY_BRANCH. Re-run failed jobs to retry the same artifact."
+          exit 1
+
+      - name: Publication summary
+        if: ${{ always() }}
+        env:
+          ARTIFACT_ID: ${{ needs.train.outputs.artifact_id }}
+          COMMIT: ${{ steps.push.outputs.commit }}
+          OUTCOME: ${{ steps.push.outcome }}
+        run: |
+          if [ "$OUTCOME" = "success" ]; then
+            echo "- Published \`probe-models/$ARTIFACT_ID.json\` to \`$DEPLOY_BRANCH\` in \`${COMMIT:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Publication failed** for \`$ARTIFACT_ID\`. The API keeps its current model. Re-run failed jobs to retry this artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  deploy:
+    needs: [train, publish]
+    if: >-
+      ${{ always() && (
+        needs.publish.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && inputs.deploy_only_artifact_id != '' && needs.train.result == 'skipped')
+      ) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_BRANCH }}
+
+      - name: Choose the model to deploy
+        id: expected
+        env:
+          TRAINED_ID: ${{ needs.train.outputs.artifact_id }}
+          DEPLOY_ONLY_ID: ${{ inputs.deploy_only_artifact_id }}
+        run: |
+          id="${TRAINED_ID:-$DEPLOY_ONLY_ID}"
+          if ! [[ "$id" =~ ^iforest_[A-Za-z0-9_]+$ ]]; then
+            echo "::error::'$id' is not a model artifact ID (iforest_...)."; exit 1
+          fi
+          git fetch --quiet origin "$DEPLOY_BRANCH" && git reset --quiet --hard "origin/$DEPLOY_BRANCH"
+          test -f "probe-models/$id.json" || { echo "::error::probe-models/$id.json is not on $DEPLOY_BRANCH."; exit 1; }
+          newest=$(ls probe-models/iforest_*.json | xargs -n1 basename | sed 's/\.json$//' | LC_ALL=C sort | tail -n1)
+          if [ "$newest" != "$id" ]; then
+            echo "::error::The API loads the newest file, $newest, not $id. Remove the newer files first (see the rollback runbook)."
+            exit 1
+          fi
+          echo "artifact_id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger the Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl --fail --silent --show-error --output /dev/null --max-time 60 --retry 3 --retry-all-errors \
+              -X POST "$RENDER_DEPLOY_HOOK_URL"
+            echo "Render deploy hook accepted the request."
+            echo "- Deploy: Render deploy hook triggered" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No RENDER_DEPLOY_HOOK_URL: relying on Render's auto-deploy of the push to $DEPLOY_BRANCH."
+            echo "- Deploy: Render auto-deploy of \`$DEPLOY_BRANCH\` (no deploy hook set)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Verify the API is using the model
+        env:
+          PROBE_API_URL: ${{ secrets.PROBE_API_URL }}
+          PROBE_CRON_SECRET: ${{ secrets.PROBE_CRON_SECRET }}
+          EXPECTED: ${{ steps.expected.outputs.artifact_id }}
+          # Build, startup and the first scan on Render's free plan; the request itself wakes a sleeping API.
+          DEADLINE_MINUTES: "40"
+        run: |
+          if [ -z "$PROBE_API_URL" ] || [ -z "$PROBE_CRON_SECRET" ]; then
+            echo "::error::Secrets PROBE_API_URL and PROBE_CRON_SECRET are needed to verify activation."; exit 1
+          fi
+          url="${PROBE_API_URL%/}/api-pos/probe/model-check"
+          deadline=$(( $(date +%s) + DEADLINE_MINUTES * 60 ))
+          observed="none"; active=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            body=$(curl --silent --show-error --fail --max-time 90 -H "Authorization: Bearer ${PROBE_CRON_SECRET}" "$url" 2>/dev/null) || body=""
+            if [ -n "$body" ]; then
+              # A startup page that isn't the report counts as "not serving yet".
+              parsed=$(python -c 'import json,sys
+          r=json.load(sys.stdin); s=r.get("scan") or {}
+          print(r.get("artifactId") or "none", str(bool(r.get("deployed"))).lower(), s.get("scannedWithArtifactId") or "none", str(bool(s.get("historyReplayed"))).lower())' <<<"$body" 2>/dev/null) || parsed="none false none false"
+              read -r observed deployed scanned replayed <<<"$parsed"
+              echo "$(date -u +%H:%M:%S) serving=$observed deployed=$deployed scanned_with=$scanned history_replayed=$replayed"
+              if [ "$observed" = "$EXPECTED" ] && [ "$deployed" = "true" ]; then
+                if [ -z "$active" ]; then active=$(date +%s); echo "Model $EXPECTED is active."; fi
+                # Then give the scanner its history replay with the new model (first tick is 30 s after start).
+                if [ "$replayed" = "true" ] && [ "$scanned" = "$EXPECTED" ]; then break; fi
+                if [ $(( $(date +%s) - active )) -ge 900 ]; then break; fi
+              fi
+            else
+              echo "$(date -u +%H:%M:%S) API not answering yet"
+            fi
+            sleep 30
+          done
+
+          {
+            echo "- Expected model: \`$EXPECTED\`; API serving: \`$observed\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$active" ]; then
+            echo "- **Activation failed**: after ${DEADLINE_MINUTES} min the API serves \`$observed\`, not \`$EXPECTED\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Activation failed: expected $EXPECTED, API serves $observed. Re-run failed jobs to retry this artifact."
+            exit 1
+          fi
+          if [ "$replayed" = "true" ] && [ "$scanned" = "$EXPECTED" ]; then
+            echo "- **Activated.** The scanner replayed history with \`$EXPECTED\`; Reviewed and Dismissed alerts are kept." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- **Activated.** History replay with the new model was still running when the check ended; it completes on the next scan." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Model $EXPECTED is active; its history replay had not finished when the check ended."
+          fi

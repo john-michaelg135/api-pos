@@ -608,4 +608,15 @@ public class ProbeTests
 
         Assert.True(reached);
     }
+
+    [Fact]
+    public async Task The_retraining_model_check_skips_the_session_check_but_the_model_report_does_not()
+    {
+        var (checkReached, _) = await SendAsync(new FakePortal("Cashier"), "/api-pos/probe/model-check", cookie: false);
+        var (reportReached, reportStatus) = await SendAsync(new FakePortal("Cashier"), "/api-pos/probe/anomaly-model", cookie: false);
+
+        Assert.True(checkReached);
+        Assert.False(reportReached);
+        Assert.Equal(401, reportStatus);
+    }
 }
