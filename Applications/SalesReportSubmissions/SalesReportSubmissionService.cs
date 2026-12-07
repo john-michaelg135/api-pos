@@ -14,7 +14,8 @@ using Microsoft.Extensions.Logging;
 namespace Applications.SalesReportSubmissions;
 
 /// <summary>An HTTP status and the body to answer with.</summary>
-public sealed record SubmissionResponse(int StatusCode, object Body);
+/// <summary>RetryAfterSeconds is set on a 429 and becomes the Retry-After header.</summary>
+public sealed record SubmissionResponse(int StatusCode, object Body, int? RetryAfterSeconds = null);
 
 /// <summary>
 /// Emails a signed Sales Report to the configured owner (issue #30). A Manager or General Manager
@@ -27,6 +28,13 @@ public sealed class SalesReportSubmissionService
 {
     /// <summary>A send still marked in progress after this long has lost its request (a restart, say).</summary>
     public static readonly TimeSpan StaleSend = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Issue #66: one new manual send per signer in this many seconds (override with
+    /// RATE_LIMIT_POLICY_REPORT_SEND_WINDOW_SECONDS). Retries of one confirmation never count; the scheduled
+    /// Sales Summary doesn't go through here.
+    /// </summary>
+    public const int DefaultSendCooldownSeconds = 30;
 
     private static readonly HashSet<string> SignerRoles = new(StringComparer.Ordinal)
     {
@@ -45,6 +53,8 @@ public sealed class SalesReportSubmissionService
     private readonly IHttpContextAccessor _accessor;
     private readonly ILogger<SalesReportSubmissionService> _logger;
     private readonly TimeProvider _clock;
+    private readonly IRateLimitStore? _limits;
+    private readonly RateLimitOptions _limitOptions;
 
     public SalesReportSubmissionService(
         PosDbContext db,
@@ -53,8 +63,12 @@ public sealed class SalesReportSubmissionService
         SalesReportSubmissionOptions options,
         IHttpContextAccessor accessor,
         ILogger<SalesReportSubmissionService> logger,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        IRateLimitStore? limits = null,
+        RateLimitOptions? limitOptions = null)
     {
+        _limits = limits;
+        _limitOptions = limitOptions ?? new RateLimitOptions();
         _db = db;
         _analytics = analytics;
         _mailer = mailer;
@@ -150,6 +164,9 @@ public sealed class SalesReportSubmissionService
         var (signature, signatureError) = SignatureImage.Parse(request.Signature);
         if (signature is null)
             return Error(StatusCodes.Status400BadRequest, "signature", signatureError!);
+
+        // A genuinely new send (an existing confirmation was answered above): one per signer per cooldown.
+        if (await NewSendCooldownAsync(user, request.ConfirmationKey, cancellationToken) is { } wait) return wait;
 
         if (reportKey != ReportAccess.SalesSummary)
             return await SubmitSpecializedAsync(request, reportKey, user, from, to, scopeLabel, scopeDetail, signature, cancellationToken);
@@ -576,6 +593,30 @@ public sealed class SalesReportSubmissionService
     };
 
     private static SubmissionResponse Error(int status, string code, string message) => new(status, new { code, message });
+
+    /// <summary>
+    /// Null when this signer may start a new send now. The confirmation key holds the cooldown, so the same
+    /// confirmation sent twice at once passes here both times and the unique index then keeps one submission.
+    /// </summary>
+    private async Task<SubmissionResponse?> NewSendCooldownAsync(CurrentUserContext user, Guid confirmationKey, CancellationToken ct)
+    {
+        if (_limits is null || !_limitOptions.Enabled) return null;
+        var (windowSeconds, _) = _limitOptions.Resolve(new RateLimitAttribute
+        {
+            Policy = RateLimitPolicies.ReportSend,
+            WindowSeconds = DefaultSendCooldownSeconds,
+            MaxRequests = 1,
+        });
+        var decision = await _limits.TryAcquireAsync($"user:{SignerId(user)}::sales-report-send", confirmationKey.ToString("N"),
+            1, TimeSpan.FromSeconds(windowSeconds), ct);
+        if (decision.Allowed) return null;
+        return new(StatusCodes.Status429TooManyRequests, new
+        {
+            code = "cooldown",
+            message = $"You sent a report moments ago. Wait {decision.RetryAfterSeconds} seconds before sending another.",
+            retryAfterSeconds = decision.RetryAfterSeconds,
+        }, decision.RetryAfterSeconds);
+    }
 
     private static bool IsDuplicateConfirmation(DbUpdateException exception) =>
         exception.InnerException is Npgsql.PostgresException { SqlState: "23505" } clash &&

@@ -89,9 +89,9 @@ public class SalesReportSubmissionTests
             Pos.Db.SaveChanges();
         }
 
-        public SalesReportSubmissionService Service() =>
+        public SalesReportSubmissionService Service(IRateLimitStore? limits = null) =>
             new(Pos.Db, new AnalyticsService(Pos.Db, Pos.Accessor), Mailer, Options, Pos.Accessor,
-                NullLogger.For<SalesReportSubmissionService>(), Clock);
+                NullLogger.For<SalesReportSubmissionService>(), Clock, limits);
 
         public async Task<string> FingerprintAsync(int? locationId) =>
             (await new AnalyticsService(Pos.Db, Pos.Accessor).GetSalesReportAsync(new AnalyticsFilterDto
@@ -408,6 +408,50 @@ public class SalesReportSubmissionTests
     [InlineData("Ñ", "Branch")]
     public void Branch_names_become_safe_file_names(string name, string slug) =>
         Assert.Equal(slug, SalesReportSubmissionService.Slug(name));
+
+    // ── Send cooldown (issue #66) ──
+
+    [Fact]
+    public async Task A_new_send_during_the_cooldown_gets_a_retry_delay_while_the_first_stays_checkable()
+    {
+        using var rig = new Rig();
+        rig.Pos.SignIn(Manager);
+        var limits = new InMemoryRateLimitStore(rig.Clock);
+        var first = await rig.RequestAsync(8);
+        Assert.Equal(StatusCodes.Status200OK, (await rig.Service(limits).SubmitAsync(first)).StatusCode);
+
+        rig.Clock.UtcNow = rig.Clock.UtcNow.AddSeconds(10);
+        var second = await rig.Service(limits).SubmitAsync(await rig.RequestAsync(8));
+
+        Assert.Equal(StatusCodes.Status429TooManyRequests, second.StatusCode);
+        Assert.Equal(20, second.RetryAfterSeconds);
+        Assert.Equal("cooldown", Code(second));
+        Assert.Single(rig.Mailer.Sent);
+        Assert.Equal(StatusCodes.Status200OK, (await rig.Service(limits).StatusAsync(first.ConfirmationKey)).StatusCode);
+
+        rig.Clock.UtcNow = rig.Clock.UtcNow.AddSeconds(20);
+        Assert.Equal(StatusCodes.Status200OK, (await rig.Service(limits).SubmitAsync(await rig.RequestAsync(8))).StatusCode);
+        Assert.Equal(2, rig.Mailer.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Repeated_clicks_for_one_confirmation_never_hit_the_cooldown_and_send_once()
+    {
+        using var rig = new Rig();
+        rig.Pos.SignIn(Manager);
+        var limits = new InMemoryRateLimitStore(rig.Clock);
+        var request = await rig.RequestAsync(8);
+        // A concurrent click for the same confirmation already took the cooldown and hasn't saved its row yet.
+        await limits.TryAcquireAsync($"user:{Manager.PortalUserId}::sales-report-send", request.ConfirmationKey.ToString("N"), 1, TimeSpan.FromSeconds(30));
+
+        var sent = await rig.Service(limits).SubmitAsync(request);
+        var again = await rig.Service(limits).SubmitAsync(request);
+
+        Assert.Equal(StatusCodes.Status200OK, sent.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, again.StatusCode);
+        Assert.Equal(Dto(sent).Reference, Dto(again).Reference);
+        Assert.Single(rig.Mailer.Sent);
+    }
 }
 
 /// <summary>The Apps Script mailer boundary: one POST, the web app's redirect, and what each answer means.</summary>

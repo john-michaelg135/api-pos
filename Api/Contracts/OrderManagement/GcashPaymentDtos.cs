@@ -11,6 +11,20 @@ public class CompletePaymentDto
     public string? AttemptId { get; set; }
 }
 
+/// <summary>
+/// GET order-management/orders/{orderId}/complete-payment/{attemptId} (issue #66): what became of one attempt
+/// whose response was lost. Settled: this attempt recorded the payment. Not settled and PaymentStatus still
+/// Partial: nothing was recorded, so the same attempt may be sent again.
+/// </summary>
+public class PaymentAttemptStatusDto
+{
+    public string AttemptId { get; set; } = string.Empty;
+    public bool Settled { get; set; }
+    public string PaymentStatus { get; set; } = string.Empty;
+    public string OrderStatus { get; set; } = string.Empty;
+    public OrderManagementResponseDto? Order { get; set; }
+}
+
 /// <summary>GET order-entry/gcash-references/availability.</summary>
 public class GcashReferenceAvailabilityDto
 {

@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace Api.Middlewares;
 
 /// <summary>
@@ -8,43 +6,37 @@ namespace Api.Middlewares;
 /// by button spamming / double-clicks / retried requests.
 ///
 /// It only acts on endpoints decorated with <see cref="RateLimitAttribute"/>.
-/// Enforcement is a per-identity + per-endpoint sliding window held in memory.
-/// On breach it short-circuits with HTTP 429 and a Retry-After header, so the
-/// second (duplicate) click never reaches the controller and can't create a
-/// second order/payment.
+/// The key is identity + HTTP method + route template, plus the target resource
+/// when the attribute names one. On breach it short-circuits with HTTP 429 and a
+/// Retry-After header, so the second (duplicate) click never reaches the controller.
 ///
-/// State is process-local (ConcurrentDictionary). For a single api-pos instance
-/// this fully prevents duplicates. If api-pos is ever scaled horizontally, this
-/// should be backed by a distributed store (e.g. Redis) — see notes in the class.
+/// Issue #66: counts live in <see cref="IRateLimitStore"/>, the API database by
+/// default, so every replica shares one allowance and a restart keeps a running
+/// cooldown. On actions that honour operation keys, a request carrying the same
+/// Idempotency-Key as the one that opened a cooldown is a retry of that operation
+/// and goes through to its recorded result.
+/// The 429 only says how long to wait: it is not the operation's outcome.
 /// </summary>
 public class RateLimitingMiddleware
 {
+    public const string IdempotencyHeader = "Idempotency-Key";
+
     private readonly RequestDelegate _next;
     private readonly ILogger<RateLimitingMiddleware> _logger;
-    private readonly bool _isEnabled;
+    private readonly RateLimitOptions _options;
+    private readonly IRateLimitStore _store;
 
-    // key -> list of request timestamps (UTC ticks) within the tracked window.
-    private static readonly ConcurrentDictionary<string, RequestWindow> _windows = new();
-
-    // Housekeeping: purge stale windows so the dictionary doesn't grow unbounded.
-    private static DateTime _lastSweep = DateTime.UtcNow;
-    private static readonly TimeSpan _sweepInterval = TimeSpan.FromMinutes(5);
-    private static readonly object _sweepLock = new();
-
-    public RateLimitingMiddleware(RequestDelegate next, ILogger<RateLimitingMiddleware> logger)
+    public RateLimitingMiddleware(RequestDelegate next, ILogger<RateLimitingMiddleware> logger, RateLimitOptions options, IRateLimitStore store)
     {
         _next = next;
         _logger = logger;
-
-        // Toggle with RATE_LIMIT_ENABLED=false to disable (defaults to enabled).
-        var flag = Environment.GetEnvironmentVariable("RATE_LIMIT_ENABLED");
-        _isEnabled = string.IsNullOrWhiteSpace(flag)
-            || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase);
+        _options = options;
+        _store = store;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (!_isEnabled)
+        if (!_options.Enabled)
         {
             await _next(context);
             return;
@@ -59,55 +51,30 @@ public class RateLimitingMiddleware
             return;
         }
 
-        var identity = ResolveIdentity(context);
-        var routeKey = BuildRouteKey(context, endpoint!);
-        var key = $"{identity}::{routeKey}";
+        var key = BuildKey(context, endpoint!, attribute);
+        var (windowSeconds, maxRequests) = _options.Resolve(attribute);
+        var holder = attribute.HonorsOperationKey ? OperationKey(context) : null;
 
-        var window = _windows.GetOrAdd(key, _ => new RequestWindow());
-
-        var now = DateTime.UtcNow;
-        var windowSpan = TimeSpan.FromSeconds(Math.Max(1, attribute.WindowSeconds));
-
-        bool allowed;
-        int retryAfterSeconds = attribute.WindowSeconds;
-
-        lock (window.SyncRoot)
-        {
-            // Drop timestamps that have aged out of the window.
-            window.Timestamps.RemoveAll(ts => now - ts >= windowSpan);
-
-            if (window.Timestamps.Count < Math.Max(1, attribute.MaxRequests))
-            {
-                window.Timestamps.Add(now);
-                allowed = true;
-            }
-            else
-            {
-                allowed = false;
-                // Retry-After = time until the oldest timestamp exits the window.
-                var oldest = window.Timestamps[0];
-                var wait = windowSpan - (now - oldest);
-                retryAfterSeconds = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds));
-            }
-        }
-
-        MaybeSweep(now);
-
-        if (allowed)
+        var decision = await _store.TryAcquireAsync(key, holder, maxRequests, TimeSpan.FromSeconds(windowSeconds), context.RequestAborted);
+        if (decision.Allowed)
         {
             await _next(context);
             return;
         }
 
         _logger.LogWarning(
-            "Rate limit hit: identity={Identity} route={Route} window={Window}s max={Max}",
-            identity, routeKey, attribute.WindowSeconds, attribute.MaxRequests);
+            "Rate limit hit: key={Key} window={Window}s max={Max}",
+            key, windowSeconds, maxRequests);
 
-        var message = attribute.Message
-            ?? "You're doing that too fast. Please wait a moment before trying again.";
+        await WriteTooManyAsync(context, attribute.Message
+            ?? "You're doing that too fast. Please wait a moment before trying again.", decision.RetryAfterSeconds);
+    }
 
+    /// <summary>HTTP 429 with Retry-After (seconds) and { message, retryAfterSeconds }.</summary>
+    public static async Task WriteTooManyAsync(HttpContext context, string message, int retryAfterSeconds)
+    {
         context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-        context.Response.Headers.RetryAfter = retryAfterSeconds.ToString();
+        context.Response.Headers.RetryAfter = retryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         await context.Response.WriteAsJsonAsync(new
         {
             message,
@@ -115,12 +82,27 @@ public class RateLimitingMiddleware
         });
     }
 
+    /// <summary>The client's operation key, if it sent a usable one.</summary>
+    public static string? OperationKey(HttpContext context)
+    {
+        var value = context.Request.Headers[IdempotencyHeader].ToString().Trim();
+        return value.Length is > 0 and <= 100 ? value : null;
+    }
+
+    public static string BuildKey(HttpContext context, Endpoint endpoint, RateLimitAttribute attribute)
+    {
+        var key = $"{ResolveIdentity(context)}::{BuildRouteKey(context, endpoint)}";
+        if (attribute.Target is { } target && context.Request.RouteValues.TryGetValue(target, out var id) && id is not null)
+            key += $"::{target}={id}";
+        return key;
+    }
+
     /// <summary>
     /// Prefer the authenticated user's stable GUID (survives IP/proxy changes).
     /// Fall back to client IP for unauthenticated/dev requests so anonymous
     /// callers are still de-duplicated.
     /// </summary>
-    private static string ResolveIdentity(HttpContext context)
+    public static string ResolveIdentity(HttpContext context)
     {
         var user = context.GetCurrentUser();
         if (user != null && user.Id != Guid.Empty)
@@ -134,9 +116,9 @@ public class RateLimitingMiddleware
     }
 
     /// <summary>
-    /// Key by HTTP method + matched route pattern (not the raw path), so that
-    /// /refunds/1/approve and /refunds/2/approve share the same limiter bucket
-    /// per user — a user shouldn't be hammering the approve action regardless of id.
+    /// Key by HTTP method + matched route pattern (not the raw path), so that a
+    /// route without a <see cref="RateLimitAttribute.Target"/> shares one bucket per
+    /// user regardless of id.
     /// </summary>
     private static string BuildRouteKey(HttpContext context, Endpoint endpoint)
     {
@@ -145,41 +127,5 @@ public class RateLimitingMiddleware
             ? context.Request.Path.Value ?? string.Empty
             : routePattern;
         return $"{context.Request.Method}:{route}";
-    }
-
-    private static void MaybeSweep(DateTime now)
-    {
-        if (now - _lastSweep < _sweepInterval) return;
-
-        // Only one thread sweeps; others skip.
-        if (!Monitor.TryEnter(_sweepLock)) return;
-        try
-        {
-            if (now - _lastSweep < _sweepInterval) return;
-            _lastSweep = now;
-
-            foreach (var kvp in _windows)
-            {
-                var w = kvp.Value;
-                lock (w.SyncRoot)
-                {
-                    // A window is stale if its most recent hit is older than 10 minutes.
-                    if (w.Timestamps.Count == 0 || now - w.Timestamps[^1] > TimeSpan.FromMinutes(10))
-                    {
-                        _windows.TryRemove(kvp.Key, out _);
-                    }
-                }
-            }
-        }
-        finally
-        {
-            Monitor.Exit(_sweepLock);
-        }
-    }
-
-    private sealed class RequestWindow
-    {
-        public List<DateTime> Timestamps { get; } = new();
-        public object SyncRoot { get; } = new();
     }
 }

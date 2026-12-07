@@ -26,6 +26,7 @@ public class ProbeAdvisorController : ControllerBase
     public const string Unavailable = "Copilot couldn't answer just now. Try again.";
     public const string NotSetUp = "Copilot isn't set up yet.";
     public const string RestockFallback = "Copilot couldn't write advice just now. The list above comes from your sales and stock.";
+    public const string Busy = "Copilot is busy answering other questions. Try again in a few seconds; this didn't use one of today's questions.";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -33,13 +34,18 @@ public class ProbeAdvisorController : ControllerBase
     private readonly ProbeAdvisorService _advisor;
     private readonly IProbeChatModel _model;
     private readonly ILogger<ProbeAdvisorController> _logger;
+    private readonly IProbeGenerationCapacity _capacity;
+    private readonly ProbeCapacityOptions _capacityOptions;
 
-    public ProbeAdvisorController(ProbeInsightService insights, ProbeAdvisorService advisor, IProbeChatModel model, ILogger<ProbeAdvisorController> logger)
+    public ProbeAdvisorController(ProbeInsightService insights, ProbeAdvisorService advisor, IProbeChatModel model, ILogger<ProbeAdvisorController> logger,
+        IProbeGenerationCapacity capacity, ProbeCapacityOptions capacityOptions)
     {
         _insights = insights;
         _advisor = advisor;
         _model = model;
         _logger = logger;
+        _capacity = capacity;
+        _capacityOptions = capacityOptions;
     }
 
     private void NoStore() => Response.Headers.CacheControl = "private, no-store";
@@ -121,6 +127,16 @@ public class ProbeAdvisorController : ControllerBase
             return new EmptyResult();
         }
 
+        // Issue #66: a generation slot first, so a busy answer uses none of today's questions. The slot is
+        // given back however the answer ends (done, failed, or stopped by the person).
+        await using var slot = await _capacity.TryAcquireAsync(ProbeGenerationPurposes.Advisor, viewer!.StaffId, HttpContext.RequestAborted);
+        if (slot is null)
+        {
+            Response.Headers.RetryAfter = _capacityOptions.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return new ObjectResult(new { ok = false, reason = Busy, limit = "busy", retryAfterSeconds = _capacityOptions.RetryAfterSeconds })
+            { StatusCode = StatusCodes.Status503ServiceUnavailable };
+        }
+
         var now = DateTime.UtcNow;
         var question = ProbeAdvisorService.MaskedTurnText(turns[^1].Text.Trim());
         ProbeAdvisorReservation? reservation;
@@ -133,7 +149,13 @@ public class ProbeAdvisorController : ControllerBase
             return Status(StatusCodes.Status503ServiceUnavailable, Unavailable);
         }
         if (reservation is null)
-            return Status(StatusCodes.Status429TooManyRequests, $"You've used today's {ProbeAdvisorService.DailyCap} questions. They reset at midnight.");
+            return new ObjectResult(new
+            {
+                ok = false,
+                reason = $"You've used today's {ProbeAdvisorService.DailyCap} questions. They reset at midnight.",
+                limit = "daily",
+            })
+            { StatusCode = StatusCodes.Status429TooManyRequests };
 
         await StreamAsync(viewer!, scope!, turns, restockAsked, kind == ProbeAskKind.Mixed, reservation, now);
         return new EmptyResult();

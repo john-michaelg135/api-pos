@@ -152,12 +152,38 @@ services:
         sync: false
       - key: GEMINI_MODEL
         sync: false
+      # Issue #66: PROBE generations (Copilot answers, the morning run) that may run at once across all replicas.
+      # Initial value, not yet measured under load: each generation holds one database connection for its snapshot
+      # and one streamed model call, and this free instance (0.1 CPU, 512 MB) plus the Groq free tier (about 30
+      # requests a minute) bound it well before 4. When full, Copilot answers "busy" (no question used) and the
+      # morning run gets 503 + Retry-After, which its curl retries. Raise it after measuring on a paid plan.
+      - key: PROBE_GENERATION_CAPACITY
+        value: "4"
+      # How long a slot outlives a worker that died without releasing it (a running generation renews it).
+      - key: PROBE_GENERATION_LEASE_SECONDS
+        value: "120"
+      # Retry-After, in seconds, on a busy answer.
+      - key: PROBE_BUSY_RETRY_SECONDS
+        value: "15"
 
       # ── Payments (Xendit) ──
       # Deferred: payment configuration is intentionally omitted from this
       # deployment. Add XENDIT_SECRET_KEY / XENDIT_PUBLIC_KEY / XENDIT_CALLBACK_TOKEN
       # / XENDIT_REDIRECT_URL later when the payment feature is enabled.
 
-      # ── Rate limiting ──
+      # ── Rate limiting (issue #66) ──
+      # Short-window throttles on [RateLimit] endpoints (HTTP 429 + Retry-After). Order, refund and void decisions
+      # stay exactly-once without them (row lock + Idempotency-Key records), so false only removes the cooldowns.
       - key: RATE_LIMIT_ENABLED
         value: "true"
+      # shared: one allowance for every replica, kept in the API database (a restart keeps running cooldowns).
+      # memory: per process. If the database can't be reached, each replica uses its own memory for 30 s at a time.
+      - key: RATE_LIMIT_STORE
+        value: "shared"
+      # One decision per manager, action and order every N seconds (payment, approve/reject, refund, void, delivery).
+      - key: RATE_LIMIT_POLICY_TRANSACTION_WINDOW_SECONDS
+        value: "5"
+      # One new manual Sales Report send per signer every N seconds. Retries of the same confirmation don't count,
+      # and the 10 PM scheduled Sales Summary is separate.
+      - key: RATE_LIMIT_POLICY_REPORT_SEND_WINDOW_SECONDS
+        value: "30"

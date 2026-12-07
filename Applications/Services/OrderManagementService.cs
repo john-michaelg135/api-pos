@@ -12,6 +12,7 @@ using Applications.ProofFiles;
 using Applications.GcashPayments;
 using Applications.SeniorPwd;
 using Applications.StaffAlerts;
+using Applications.RequestProtection;
 using Microsoft.Extensions.Logging;
 
 namespace Applications.Services;
@@ -96,7 +97,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("Cashiers are not authorized to approve ecommerce orders.");
 
         if (order.OrderStatus != "Pending" && order.OrderStatus != "Awaiting Stock")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is already {order.OrderStatus}. Only Pending or Awaiting Stock orders can be approved.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is already {order.OrderStatus}. Only Pending or Awaiting Stock orders can be approved.");
 
         var currentStatus = order.OrderStatus;
         var now = DateTime.UtcNow;
@@ -150,7 +151,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("Cashiers are not authorized to reject ecommerce orders.");
 
         if (order.OrderStatus != "Pending" && order.OrderStatus != "Awaiting Stock")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is already {order.OrderStatus}. Only Pending or Awaiting Stock orders can be rejected.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is already {order.OrderStatus}. Only Pending or Awaiting Stock orders can be rejected.");
 
         // Restore reserved stock back to location (e.g. Commissary 999) on cancellation/rejection, ONLY if it was previously deducted
         bool shouldRestoreStock = order.LocationId.HasValue && (!order.IsPreorder || (order.IsPreorder && order.OrderStatus != "Awaiting Stock"));
@@ -287,7 +288,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException($"Only COD orders can be confirmed via delivery. This order uses {order.PaymentMethod}.");
 
         if (order.OrderStatus == "Completed")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is already completed.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is already completed.");
 
         var currentStatus = order.OrderStatus;
         var now = DateTime.UtcNow;
@@ -366,13 +367,13 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException($"Order {order.OrderNumber} is not an institutional order.");
 
         if (order.OrderStatus != "Shipped")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Shipped orders can be confirmed as delivered.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Shipped orders can be confirmed as delivered.");
 
         if (order.PaymentStatus == "Partial")
             throw new InvalidOperationException($"Order {order.OrderNumber} still has an unpaid balance. Complete the remaining GCash payment first.");
 
         if (await _db.OrderDeliveryConfirmations.AnyAsync(c => c.OrderId == orderId))
-            throw new InvalidOperationException($"Delivery for Order {order.OrderNumber} has already been confirmed.");
+            throw new OrderStateConflictException($"Delivery for Order {order.OrderNumber} has already been confirmed.");
 
         var receivedBy = dto.ReceivedBy?.Trim() ?? string.Empty;
         if (receivedBy.Length == 0)
@@ -817,7 +818,7 @@ public class OrderManagementService : IOrderManagementService
             if (isWalkIn)
                 throw new InvalidOperationException($"Order {order.OrderNumber} is a walk-in sale and isn't shipped.");
             if (currentStatus is not ("Processing" or "Paid"))
-                throw new InvalidOperationException($"Order {order.OrderNumber} is {currentStatus}. Only Processing or Paid orders can be shipped.");
+                throw new OrderStateConflictException($"Order {order.OrderNumber} is {currentStatus}. Only Processing or Paid orders can be shipped.");
             if (order.PaymentStatus == "Partial")
                 throw new InvalidOperationException($"Order {order.OrderNumber} still has an unpaid balance. Complete the remaining GCash payment first.");
         }
@@ -828,7 +829,7 @@ public class OrderManagementService : IOrderManagementService
         if (isCancel && !(order.OrderType == "Institutional" && order.PaymentStatus == "Partial"))
             throw new InvalidOperationException($"Only institutional orders with a GCash downpayment can be cancelled. Use Void or Refund for Order {order.OrderNumber}.");
         if (isCancel && currentStatus is not ("Pending" or "Awaiting Stock" or "Processing"))
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {currentStatus} and can no longer be cancelled.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {currentStatus} and can no longer be cancelled.");
 
         var now = DateTime.UtcNow;
         string historyRemark;
@@ -906,16 +907,17 @@ public class OrderManagementService : IOrderManagementService
         if (order == null) return null;
         EnsureCurrentUserCanAccessOrderLocation(order);
 
-        // A retry of a settlement that already went through (its response was lost) gets the recorded result.
+        // A retry of a settlement that already went through (its response was lost) gets the recorded result,
+        // as long as it is the same settlement: the same attempt with another reference is refused (issue #66).
         var attemptId = dto?.AttemptId?.Trim();
         if (!string.IsNullOrEmpty(attemptId) && await SettledByAttemptAsync(orderId, attemptId))
-            return await ReloadResponseAsync(orderId);
+            return await ReplaySettlementAsync(orderId, attemptId, dto);
 
         if (order.PaymentStatus != "Partial")
-            throw new InvalidOperationException($"Order {order.OrderNumber} has no outstanding balance.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} has no outstanding balance.");
 
         if (order.OrderStatus is "Cancelled" or "Void Requested" or "Voided" or "Refund Requested" or "Refunded")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus} and can no longer be paid.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus} and can no longer be paid.");
 
         var alreadyPaid = order.Payments.Where(p => p.PaymentStatus == "Success").Sum(p => p.AmountPaid);
         var balance = order.TotalAmount - alreadyPaid;
@@ -974,7 +976,7 @@ public class OrderManagementService : IOrderManagementService
             if (tx != null) await tx.RollbackAsync();
             _db.ChangeTracker.Clear();
             if (!string.IsNullOrEmpty(attemptId) && await SettledByAttemptAsync(orderId, attemptId))
-                return await ReloadResponseAsync(orderId);
+                return await ReplaySettlementAsync(orderId, attemptId, dto);
             throw refusal;
         }
 
@@ -982,6 +984,58 @@ public class OrderManagementService : IOrderManagementService
         await AuditOrderAsync(order, history, "payment_completed", "completed the payment for");
 
         return await ReloadResponseAsync(orderId);
+    }
+
+    private async Task<OrderManagementResponseDto?> ReplaySettlementAsync(int orderId, string attemptId, CompletePaymentDto? dto)
+    {
+        var recorded = await _db.GcashPaymentEvidence.AsNoTracking()
+            .Where(e => e.OrderId == orderId && e.Stage == GcashPaymentStages.Final && e.AttemptId == attemptId)
+            .Select(e => e.ReferenceNumber)
+            .FirstAsync();
+        var sent = GcashReference.Normalize(dto?.GcashReference);
+        if (sent is not null && sent != recorded)
+            throw new GcashEvidenceException(StatusCodes.Status409Conflict, "reference",
+                "This payment attempt was already recorded with a different GCash reference. Close the dialog and check the order.");
+        return await ReloadResponseAsync(orderId);
+    }
+
+    /// <summary>
+    /// Issue #66: what became of one Complete Payment attempt, for a terminal that lost the response.
+    /// Settled means this attempt recorded the payment; otherwise the order's current payment state says
+    /// whether the balance is still open (try again with the same attempt) or was settled another way.
+    /// </summary>
+    public async Task<PaymentAttemptStatusDto?> GetPaymentAttemptAsync(int orderId, string attemptId)
+    {
+        var order = await _db.Orders.AsNoTracking().FirstOrDefaultAsync(o => o.OrderId == orderId);
+        if (order == null) return null;
+        EnsureCurrentUserCanAccessOrderLocation(order);
+        var key = attemptId.Trim();
+        var settled = key.Length > 0 && await SettledByAttemptAsync(orderId, key);
+        return new PaymentAttemptStatusDto
+        {
+            AttemptId = key,
+            Settled = settled,
+            PaymentStatus = order.PaymentStatus,
+            OrderStatus = order.OrderStatus,
+            Order = await ReloadResponseAsync(orderId),
+        };
+    }
+
+    /// <summary>One order as the caller may see it (branch checked), for replays and conflict answers.</summary>
+    public async Task<OrderManagementResponseDto?> GetOrderAsync(int orderId)
+    {
+        var order = await _db.Orders.AsNoTracking().FirstOrDefaultAsync(o => o.OrderId == orderId);
+        if (order == null) return null;
+        EnsureCurrentUserCanAccessOrderLocation(order);
+        return await ReloadResponseAsync(orderId);
+    }
+
+    /// <summary>The signed-in manager's PIN check, also required to replay a PIN-approved decision.</summary>
+    public Task VerifyManagerPinAsync(string? pinCode)
+    {
+        if (string.IsNullOrWhiteSpace(pinCode))
+            throw new InvalidOperationException("Manager PIN is required.");
+        return EnsureManagerPinAsync(_httpContextAccessor.HttpContext?.GetCurrentUser(), pinCode);
     }
 
     private Task<bool> SettledByAttemptAsync(int orderId, string attemptId) =>
@@ -1093,14 +1147,14 @@ public class OrderManagementService : IOrderManagementService
             return await ReloadResponseAsync(order.OrderId);
 
         if (order.OrderStatus == "Refund Requested")
-            throw new InvalidOperationException($"Order {order.OrderNumber} already has a refund request waiting for a manager.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} already has a refund request waiting for a manager.");
 
         if (RequestRejectionLimit.Exhausted(RequestRejectionLimit.RefundRejections(order.StatusHistory)))
             throw new InvalidOperationException($"Order {order.OrderNumber} had {RequestRejectionLimit.MaxRequests} refund requests rejected, so it can't be requested again.");
 
         // One approved refund per order: after a partial refund the rest of the sale stands.
         if (await _db.RefundRequests.AnyAsync(r => r.OrderId == order.OrderId && r.Status == "Approved"))
-            throw new InvalidOperationException($"Order {order.OrderNumber} has already been refunded once, so it can't be refunded again.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} has already been refunded once, so it can't be refunded again.");
 
         if (order.OrderStatus != "Completed" && order.PaymentStatus != "Paid")
             throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus} (Payment: {order.PaymentStatus}). Only Paid or Completed orders can be refunded.");
@@ -1366,7 +1420,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("You are not authorized to perform this action for other locations or ecommerce orders.");
 
         if (order.OrderStatus != "Refund Requested")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Refund Requested orders can be approved.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Refund Requested orders can be approved.");
 
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to approve a refund.");
@@ -1516,7 +1570,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("You are not authorized to perform this action for other locations or ecommerce orders.");
 
         if (order.OrderStatus != "Refund Requested")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Refund Requested orders can be rejected.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Refund Requested orders can be rejected.");
 
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to reject a refund.");
@@ -1578,7 +1632,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("You are not authorized to perform this action for other locations or ecommerce orders.");
 
         if (order.OrderStatus is "Shipped" or "Void Requested" or "Voided" or "Cancelled" or "Refund Requested" or "Refunded")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Cannot request void.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Cannot request void.");
 
         if (RequestRejectionLimit.Exhausted(RequestRejectionLimit.VoidRejections(order.StatusHistory)))
             throw new InvalidOperationException($"Order {order.OrderNumber} had {RequestRejectionLimit.MaxRequests} void requests rejected, so it can't be requested again.");
@@ -1624,7 +1678,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("You are not authorized to perform this action for other locations or ecommerce orders.");
 
         if (order.OrderStatus != "Void Requested")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Void Requested orders can be approved.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Void Requested orders can be approved.");
 
         // Same-day rule as the request: a void is approved on the day the order was made (Philippine time).
         // A request left over from an earlier day can still be rejected, which puts the order back so it can be refunded.
@@ -1695,7 +1749,7 @@ public class OrderManagementService : IOrderManagementService
             throw new InvalidOperationException("You are not authorized to perform this action for other locations or ecommerce orders.");
 
         if (order.OrderStatus != "Void Requested")
-            throw new InvalidOperationException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Void Requested orders can be rejected.");
+            throw new OrderStateConflictException($"Order {order.OrderNumber} is {order.OrderStatus}. Only Void Requested orders can be rejected.");
 
         if (string.IsNullOrWhiteSpace(pinCode))
             throw new InvalidOperationException("Manager PIN is required to reject a void.");

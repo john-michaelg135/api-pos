@@ -1,5 +1,6 @@
 using Applications.Audit;
 using Applications.Interfaces;
+using Applications.RequestProtection;
 using Api.Contracts.Refund;
 using Domains.Entities;
 using Infrastructures.Persistence;
@@ -107,7 +108,7 @@ public class RefundService : IRefundService
         }
 
         if (refund.Status != "Pending")
-            throw new InvalidOperationException($"Refund #{refundRequestId} is already '{refund.Status}'. Only Pending refunds can be approved.");
+            throw new OrderStateConflictException($"Refund #{refundRequestId} is already '{refund.Status}'. Only Pending refunds can be approved.");
 
         var now = DateTime.UtcNow;
 
@@ -172,7 +173,7 @@ public class RefundService : IRefundService
         }
 
         if (refund.Status != "Pending")
-            throw new InvalidOperationException($"Refund #{refundRequestId} is already '{refund.Status}'. Only Pending refunds can be rejected.");
+            throw new OrderStateConflictException($"Refund #{refundRequestId} is already '{refund.Status}'. Only Pending refunds can be rejected.");
 
         var now = DateTime.UtcNow;
 
@@ -247,6 +248,12 @@ public class RefundService : IRefundService
 
     private async Task<string?> OrderNumberAsync(int orderId) =>
         await _db.Orders.AsNoTracking().Where(o => o.OrderId == orderId).Select(o => o.OrderNumber).FirstOrDefaultAsync();
+
+    public async Task<RefundResponseDto?> GetRefundAsync(int refundRequestId)
+    {
+        var refund = await _db.RefundRequests.AsNoTracking().FirstOrDefaultAsync(r => r.RefundRequestId == refundRequestId);
+        return refund is null ? null : MapToResponse(refund);
+    }
 
     private static RefundResponseDto MapToResponse(RefundRequest r) => new()
     {

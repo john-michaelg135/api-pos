@@ -322,6 +322,56 @@ namespace api_pos.Migrations
                     b.ToTable("Locations");
                 });
 
+            modelBuilder.Entity("Domains.Entities.OperationRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ActorId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("InputHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("OperationKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ResultRef")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Target")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("OperationKey")
+                        .IsUnique()
+                        .HasDatabaseName("IX_OperationRecords_OperationKey");
+
+                    b.ToTable("OperationRecords", (string)null);
+                });
+
             modelBuilder.Entity("Domains.Entities.Order", b =>
                 {
                     b.Property<int>("OrderId")
@@ -1118,6 +1168,34 @@ namespace api_pos.Migrations
                     b.ToTable("ProbeAnomalyScanStates", (string)null);
                 });
 
+            modelBuilder.Entity("Domains.Entities.ProbeGenerationLease", b =>
+                {
+                    b.Property<Guid>("LeaseId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AcquiredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Holder")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("LeaseId");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.ToTable("ProbeGenerationLeases", (string)null);
+                });
+
             modelBuilder.Entity("Domains.Entities.ProbeInsightDismissal", b =>
                 {
                     b.Property<string>("StaffId")
@@ -1487,6 +1565,32 @@ namespace api_pos.Migrations
                     b.HasIndex("Stage", "NextAttemptAt");
 
                     b.ToTable("ProofFileTasks", (string)null);
+                });
+
+            modelBuilder.Entity("Domains.Entities.RateLimitBucket", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Holder")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("ResetAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("WindowStart")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Key");
+
+                    b.HasIndex("ResetAt");
+
+                    b.ToTable("RateLimitBuckets", (string)null);
                 });
 
             modelBuilder.Entity("Domains.Entities.RefundRequest", b =>

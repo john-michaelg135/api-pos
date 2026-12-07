@@ -33,6 +33,7 @@ public class SalesReportSubmissionsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Submit([FromBody] SubmitSalesReportDto request) =>
         Answer(await _submissions.SubmitAsync(request ?? new SubmitSalesReportDto(), HttpContext.RequestAborted));
@@ -44,5 +45,10 @@ public class SalesReportSubmissionsController : ControllerBase
     public async Task<IActionResult> GetStatus(Guid confirmationKey) =>
         Answer(await _submissions.StatusAsync(confirmationKey, HttpContext.RequestAborted));
 
-    private static ObjectResult Answer(SubmissionResponse response) => new(response.Body) { StatusCode = response.StatusCode };
+    private ObjectResult Answer(SubmissionResponse response)
+    {
+        if (response.RetryAfterSeconds is { } wait)
+            Response.Headers.RetryAfter = wait.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return new(response.Body) { StatusCode = response.StatusCode };
+    }
 }
