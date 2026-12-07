@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Api.Contracts.Analytics;
 using Api.Middlewares;
+using Applications.SalesReportSubmissions;
 using Applications.Services;
 using Domains.Entities;
 
@@ -32,7 +34,7 @@ public class SpecializedReportsTests
         // Drawer: ₱300 opening + ₱600 tendered − ₱100 change = ₱800 expected; ₱250 GCash isn't drawer cash.
         ShiftTotalsLoader drawer = (ids, _, _) => Task.FromResult(ids.ToDictionary(id => id,
             _ => new ShiftCashTotals(CashSales: 500m, CashRefunds: 0m, NonCashSales: 250m, CashTendered: 600m, ChangeGiven: 100m)));
-        return new AnalyticsService(pos.Db, pos.Accessor, drawer);
+        return new AnalyticsService(pos.Db, pos.Accessor, drawer, new ReportSettings(RetailOverviewEnabled: true));
     }
 
     private static void Seed(PosHarness pos, decimal counted, bool count)
@@ -324,5 +326,113 @@ public class SpecializedReportsTests
 
         var onlyVoids = await reports.GetExceptionsAsync(TheDay(), "Void", null);
         Assert.All(onlyVoids.Events, e => Assert.Equal("Void", e.EventType));
+    }
+
+    [Fact]
+    public async Task The_retail_overview_is_off_by_default_and_reads_nothing()
+    {
+        using var pos = new PosHarness();
+        Seed(pos, 790m, true);
+        var reports = new AnalyticsService(pos.Db, pos.Accessor);
+        pos.SignIn(GeneralManager);
+
+        var off = await Assert.ThrowsAsync<ReportAccessException>(() => reports.GetRetailOverviewAsync(TheDay()));
+        Assert.Equal(503, off.StatusCode);
+        Assert.DoesNotContain(ReportAccess.Overview, (await reports.GetReportFilterOptionsAsync(8)).Reports);
+        Assert.Contains(ReportAccess.EmployeePerformance, (await reports.GetReportFilterOptionsAsync(8)).Reports);
+    }
+
+    [Fact]
+    public async Task A_report_fingerprint_holds_between_loads_and_changes_with_the_figures()
+    {
+        using var pos = new PosHarness();
+        var reports = Service(pos);
+        pos.SignIn(Manager);
+
+        var first = (await reports.GetDailySalesAsync(Day, 8)).Scope.Fingerprint;
+        Assert.Equal(first, (await reports.GetDailySalesAsync(Day, 8)).Scope.Fingerprint);
+        Assert.NotEqual(first, (await reports.GetInventoryAsync(TheDay())).Scope.Fingerprint);
+
+        AddOrder(pos.Db, 20, "ORD-NEW", DayStart.AddHours(16), "Cash", 1001, (12, 1, 100m, null));
+        pos.Db.SaveChanges();
+        Assert.NotEqual(first, (await reports.GetDailySalesAsync(Day, 8)).Scope.Fingerprint);
+    }
+
+    private static SalesReportSubmissionService Submissions(PosHarness pos, AnalyticsService reports, FakeMailer mailer) =>
+        new(pos.Db, reports, mailer,
+            new SalesReportSubmissionOptions { OwnerEmail = "owner@example.test", MailerUrl = AppsScriptMailerTests.ScriptUrl, MailerSecret = AppsScriptMailerTests.Secret },
+            pos.Accessor, NullLogger.For<SalesReportSubmissionService>(), new FixedClock(DayEnd.AddHours(1)));
+
+    [Fact]
+    public async Task A_manager_signs_and_submits_daily_sales_as_a_pdf()
+    {
+        using var pos = new PosHarness();
+        var reports = Service(pos);
+        pos.SignIn(Manager);
+        var mailer = new FakeMailer();
+        var daily = await reports.GetDailySalesAsync(Day, 8);
+
+        var response = await Submissions(pos, reports, mailer).SubmitAsync(new SubmitSalesReportDto
+        {
+            ConfirmationKey = Guid.NewGuid(), Report = ReportAccess.DailySales, DateFrom = DayStart, DateTo = DayEnd,
+            LocationId = 8, Fingerprint = daily.Scope.Fingerprint, Signature = TestSignatures.Signed,
+        });
+
+        var sent = Assert.IsType<SalesReportSubmissionDto>(response.Body);
+        Assert.Equal(("Sent", "daily-sales"), (sent.Status, sent.ReportType));
+        var email = Assert.Single(mailer.Sent);
+        Assert.StartsWith("Signed POS Daily Sales | Antipolo Store Branch", email.Subject);
+        Assert.StartsWith("Daily-Sales_Antipolo-Store-Branch_2026-12-07", email.AttachmentName);
+        Assert.Contains("Net sales: PHP 1,180.00", email.Body);
+        Assert.True(email.Attachment.Length > 1000);
+        Assert.Equal(1180m, pos.Db.SalesReportSubmissions.Single().NetSales);
+    }
+
+    [Fact]
+    public async Task Each_other_report_can_be_submitted_and_a_changed_report_is_refused()
+    {
+        using var pos = new PosHarness();
+        var reports = Service(pos);
+        pos.SignIn(GeneralManager);
+        var mailer = new FakeMailer();
+        var service = Submissions(pos, reports, mailer);
+
+        async Task<SubmissionResponse> Submit(string report, string fingerprint, string? eventType = null) =>
+            await service.SubmitAsync(new SubmitSalesReportDto
+            {
+                ConfirmationKey = Guid.NewGuid(), Report = report, DateFrom = DayStart, DateTo = DayEnd, LocationId = 8,
+                Fingerprint = fingerprint, Signature = TestSignatures.Signed, EventType = eventType,
+            });
+
+        Assert.Equal(200, (await Submit(ReportAccess.ProductPerformance, (await reports.GetProductPerformanceAsync(TheDay())).Scope.Fingerprint)).StatusCode);
+        Assert.Equal(200, (await Submit(ReportAccess.Inventory, (await reports.GetInventoryAsync(TheDay())).Scope.Fingerprint)).StatusCode);
+        Assert.Equal(200, (await Submit(ReportAccess.EmployeePerformance, (await reports.GetEmployeePerformanceAsync(TheDay())).Scope.Fingerprint)).StatusCode);
+        // The exception filters the signer reviewed are part of what was signed.
+        var voids = await reports.GetExceptionsAsync(TheDay(), "Void", null);
+        Assert.Equal(200, (await Submit(ReportAccess.Exceptions, voids.Scope.Fingerprint, "Void")).StatusCode);
+        Assert.Equal(409, (await Submit(ReportAccess.Exceptions, voids.Scope.Fingerprint)).StatusCode);
+        Assert.Equal(4, mailer.Sent.Count);
+        Assert.Equal(400, (await Submit(ReportAccess.Overview, "x")).StatusCode);
+
+        var stale = (await reports.GetInventoryAsync(TheDay())).Scope.Fingerprint;
+        pos.Db.Stocks.Single(s => s.StockId == 1).Quantity = 3;
+        pos.Db.SaveChanges();
+        var changed = await Submit(ReportAccess.Inventory, stale);
+        Assert.Equal(409, changed.StatusCode);
+        Assert.Equal("report_changed", JsonSerializer.SerializeToElement(changed.Body).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task A_manager_cannot_submit_employee_performance()
+    {
+        using var pos = new PosHarness();
+        var reports = Service(pos);
+        pos.SignIn(Manager);
+        var response = await Submissions(pos, reports, new FakeMailer()).SubmitAsync(new SubmitSalesReportDto
+        {
+            ConfirmationKey = Guid.NewGuid(), Report = ReportAccess.EmployeePerformance, DateFrom = DayStart, DateTo = DayEnd,
+            LocationId = 8, Fingerprint = "anything", Signature = TestSignatures.Signed,
+        });
+        Assert.Equal(403, response.StatusCode);
     }
 }

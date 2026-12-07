@@ -3,6 +3,7 @@ using System.Text;
 using Api.Contracts.Analytics;
 using Api.Middlewares;
 using Applications.Interfaces;
+using Applications.Services;
 using Applications.StockLosses;
 using Domains.Entities;
 using Infrastructures.Persistence;
@@ -107,6 +108,14 @@ public sealed class SalesReportSubmissionService
         if (from > to)
             return Error(StatusCodes.Status400BadRequest, "invalid", "The period ends before it starts.");
 
+        var reportKey = string.IsNullOrWhiteSpace(request.Report) ? ReportAccess.SalesSummary : request.Report.Trim().ToLowerInvariant();
+        if (!ReportAccess.All.Contains(reportKey))
+            return Error(StatusCodes.Status400BadRequest, "invalid", "That report can't be submitted.");
+        if (reportKey == ReportAccess.Overview)
+            return Error(StatusCodes.Status400BadRequest, "invalid", "The Retail Overview can't be submitted; submit the detail reports instead.");
+        if (reportKey == ReportAccess.DailySales && request.LocationId is null)
+            return Error(StatusCodes.Status400BadRequest, "invalid", "Daily Sales is for one branch: pick a branch before submitting.");
+
         // Branch scope, rechecked here whatever the page allowed.
         var isGeneralManager = user.Role == GeneralManagerRole;
         string scopeLabel;
@@ -141,6 +150,9 @@ public sealed class SalesReportSubmissionService
         var (signature, signatureError) = SignatureImage.Parse(request.Signature);
         if (signature is null)
             return Error(StatusCodes.Status400BadRequest, "signature", signatureError!);
+
+        if (reportKey != ReportAccess.SalesSummary)
+            return await SubmitSpecializedAsync(request, reportKey, user, from, to, scopeLabel, scopeDetail, signature, cancellationToken);
 
         var report = await _analytics.GetSalesReportAsync(new AnalyticsFilterDto
         {
@@ -192,6 +204,7 @@ public sealed class SalesReportSubmissionService
             PeriodTo = to,
             LocationId = request.LocationId,
             ScopeLabel = Truncate(scopeLabel, 300),
+            ReportType = ReportAccess.SalesSummary,
             Fingerprint = report.Fingerprint,
             Transactions = report.Current.Transactions,
             GrossSales = report.Current.GrossSales,
@@ -221,6 +234,148 @@ public sealed class SalesReportSubmissionService
         }
 
         _logger.LogInformation("Sales report submission {Reference} created; sending to the configured owner.", reference);
+        return await SendAsync(row);
+    }
+
+    // The specialized reports (issue #57): rebuilt with the signer's own access, checked against the
+    // fingerprint they reviewed, rendered as a signed PDF and sent the same way as the Sales Report.
+    private async Task<SubmissionResponse> SubmitSpecializedAsync(
+        SubmitSalesReportDto request, string reportKey, CurrentUserContext user, DateTime from, DateTime to,
+        string scopeLabel, string? scopeDetail, byte[] signature, CancellationToken cancellationToken)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var signerName = string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName!;
+        var signerRole = user.Role == "POS Manager" ? "Manager" : user.Role!;
+        var filter = new AnalyticsFilterDto { DateFrom = from, DateTo = to, LocationId = request.LocationId };
+
+        ReportPdfDocument document;
+        ReportScopeDto scope;
+        (int Transactions, decimal Gross, decimal Net) figures = (0, 0, 0);
+        try
+        {
+            switch (reportKey)
+            {
+                case ReportAccess.DailySales:
+                    var daily = await _analytics.GetDailySalesAsync(DateOnly.FromDateTime(SalesReportPdf.ToManila(from)), request.LocationId, cancellationToken);
+                    (document, scope) = (RetailReportPdf.Daily(daily, signerName), daily.Scope);
+                    figures = (daily.Totals.Transactions, daily.Totals.GrossSales, daily.Totals.NetSales);
+                    break;
+                case ReportAccess.ProductPerformance:
+                    var products = await _analytics.GetProductPerformanceAsync(filter, cancellationToken);
+                    (document, scope) = (RetailReportPdf.Products(products, signerName), products.Scope);
+                    figures = (0, products.Rows.Sum(r => r.GrossSales), products.Totals.NetSales);
+                    break;
+                case ReportAccess.Inventory:
+                    var inventory = await _analytics.GetInventoryAsync(filter, cancellationToken);
+                    (document, scope) = (RetailReportPdf.Inventory(inventory, signerName), inventory.Scope);
+                    break;
+                case ReportAccess.EmployeePerformance:
+                    var employees = await _analytics.GetEmployeePerformanceAsync(filter, cancellationToken);
+                    (document, scope) = (RetailReportPdf.EmployeePerformance(employees, signerName), employees.Scope);
+                    figures = (employees.TotalTransactions, 0, employees.TotalNetSales);
+                    break;
+                case ReportAccess.Exceptions:
+                    var exceptions = await _analytics.GetExceptionsAsync(filter, request.EventType, request.EventStatus, cancellationToken);
+                    (document, scope) = (RetailReportPdf.Exceptions(exceptions, signerName), exceptions.Scope);
+                    break;
+                default:
+                    return Error(StatusCodes.Status400BadRequest, "invalid", "That report can't be submitted.");
+            }
+        }
+        catch (ReportAccessException ex)
+        {
+            return Error(ex.StatusCode, ex.StatusCode == StatusCodes.Status403Forbidden ? "forbidden" : "invalid", ex.Message);
+        }
+
+        if (!string.Equals(scope.Fingerprint, request.Fingerprint, StringComparison.Ordinal))
+        {
+            return new(StatusCodes.Status409Conflict, new
+            {
+                code = "report_changed",
+                message = "The report's figures changed after you opened it. Review the updated report, then sign and submit again.",
+                fingerprint = scope.Fingerprint,
+            });
+        }
+
+        var id = Guid.NewGuid();
+        var title = scope.Title;
+        var period = PeriodLabel(from, to);
+        var reference = $"SR-{SalesReportPdf.ToManila(now):yyyyMMdd}-{id.ToString("N")[..6].ToUpperInvariant()}";
+        var fileName = reportKey == ReportAccess.DailySales
+            ? $"{Slug(title)}_{Slug(scopeLabel)}_{SalesReportPdf.ToManila(from):yyyy-MM-dd}.pdf"
+            : $"{Slug(title)}_{Slug(scopeLabel)}_{SalesReportPdf.ToManila(from):yyyy-MM-dd}_{SalesReportPdf.ToManila(to):yyyy-MM-dd}.pdf";
+        document = document with { Details = document.Details.Select(d => d.Label == "Prepared by" ? (d.Label, $"{signerName} ({signerRole})") : d).ToList() };
+
+        byte[] pdf;
+        try
+        {
+            pdf = RetailReportPdf.Render(new RetailReportPdfInput(document, period, scopeLabel, signerName, signerRole, now, signature, reference));
+        }
+        catch (QuestPDF.Drawing.Exceptions.DocumentComposeException)
+        {
+            return Error(StatusCodes.Status400BadRequest, "signature", "The signature could not be read. Sign again.");
+        }
+
+        var body = new StringBuilder();
+        body.AppendLine("Hello,");
+        body.AppendLine();
+        body.AppendLine($"{signerName} has signed and submitted the POS {title} report below. The signed PDF ({fileName}) is attached.");
+        body.AppendLine();
+        body.AppendLine($"{(reportKey == ReportAccess.DailySales ? "Business day" : "Report period")}: {period}");
+        body.AppendLine($"Branch: {scopeDetail ?? scopeLabel}");
+        foreach (var (label, value) in document.Figures)
+            body.AppendLine($"{label}: {value.Replace("₱", "PHP ")}");
+        body.AppendLine();
+        body.AppendLine($"Signed by: {signerName} ({signerRole})");
+        body.AppendLine($"Signed on: {SalesReportPdf.ManilaTime(now)} (Asia/Manila)");
+        body.AppendLine($"Submission reference: {reference}");
+        body.AppendLine();
+        body.AppendLine("These figures are taken from the signed report. See the attachment for the full detail and notes.");
+        body.AppendLine();
+        body.AppendLine($"Sent automatically by {SalesReportPdf.CompanyName} POS.");
+
+        var row = new SalesReportSubmission
+        {
+            SubmissionId = id,
+            ConfirmationKey = request.ConfirmationKey,
+            Reference = reference,
+            SignerPortalUserId = SignerId(user),
+            SignerName = Truncate(signerName, 200),
+            SignerRole = Truncate(signerRole, 50),
+            SignedAt = now,
+            PeriodFrom = from,
+            PeriodTo = to,
+            LocationId = request.LocationId,
+            ScopeLabel = Truncate(scopeLabel, 300),
+            ReportType = reportKey,
+            Fingerprint = scope.Fingerprint,
+            Transactions = figures.Transactions,
+            GrossSales = figures.Gross,
+            NetSales = figures.Net,
+            Recipient = _options.OwnerEmail!,
+            Subject = Truncate($"Signed POS {title} | {scopeLabel} | {period}", 300),
+            FileName = Truncate(fileName, 200),
+            Pdf = pdf,
+            Body = body.ToString(),
+            Status = SalesReportSubmissionStatus.Sending,
+            Attempts = 1,
+            CreatedAt = now,
+            UpdatedAt = now,
+            Version = Guid.NewGuid(),
+        };
+        _db.SalesReportSubmissions.Add(row);
+        try
+        {
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (DbUpdateException ex) when (IsDuplicateConfirmation(ex))
+        {
+            _db.Entry(row).State = EntityState.Detached;
+            var winner = await _db.SalesReportSubmissions.FirstAsync(s => s.ConfirmationKey == request.ConfirmationKey, CancellationToken.None);
+            return await ResumeAsync(winner, user, resendUncertain: false);
+        }
+
+        _logger.LogInformation("{Report} submission {Reference} created; sending to the configured owner.", reportKey, reference);
         return await SendAsync(row);
     }
 
@@ -411,6 +566,7 @@ public sealed class SalesReportSubmissionService
         Recipient = row.Recipient,
         PeriodLabel = PeriodLabel(row.PeriodFrom, row.PeriodTo),
         ScopeLabel = row.ScopeLabel,
+        ReportType = row.ReportType,
         SignerName = row.SignerName,
         SignedAt = row.SignedAt,
         SentAt = row.SentAt,

@@ -1632,6 +1632,13 @@ namespace api_pos.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("ReportType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasDefaultValue("sales-summary");
+
                     b.Property<string>("ScopeLabel")
                         .IsRequired()
                         .HasMaxLength(300)

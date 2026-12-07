@@ -25,6 +25,12 @@ public class ReportScopeDto
     public string? DateBasis { get; set; }
     /// <summary>Measures the POS doesn't record (or can't reconstruct), and why they show as unavailable.</summary>
     public List<string> Limitations { get; set; } = new();
+
+    /// <summary>
+    /// Identifies these figures for this scope (not when they were read). A signed submission quotes the
+    /// fingerprint of the report the signer reviewed; if the figures have changed since, it is refused.
+    /// </summary>
+    public string Fingerprint { get; set; } = string.Empty;
 }
 
 // ── Daily Sales ─────────────────────────────────────────────
@@ -265,6 +271,9 @@ public class ExceptionsReportDto
     public List<ExceptionEventDto> Events { get; set; } = new();
     /// <summary>Approved refunds in the period, each request once: agrees with the Sales Summary's returns.</summary>
     public decimal ApprovedReturns { get; set; }
+    /// <summary>The filters applied (null for all), so a signed submission can quote them.</summary>
+    public string? EventType { get; set; }
+    public string? Status { get; set; }
 }
 
 public class ExceptionSummaryDto
