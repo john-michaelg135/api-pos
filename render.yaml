@@ -33,14 +33,13 @@ services:
         value: "true"
 
       # ── Auth (Centralized Auth Service, owned by another team) ──
-      # Starts DISABLED so the backend can deploy and run migrations without the
-      # auth service URL or the frontend in place. When you have the production
+      # Set the auth switch in Render. When you have the production
       # legacy auth URL, set AUTH_MIDDLEWARE_ENABLED=true and fill JWT_AUTHORITY, then
       # redeploy. With it true, JwtBearer validates every request's token against
       # JWT_AUTHORITY's OIDC keys and legacy bearer RBAC is enforced. Location
       # APIs separately require Enterprise Portal session validation.
       - key: AUTH_MIDDLEWARE_ENABLED
-        value: "false"
+        sync: false
       # Public HTTPS root of the Auth Service. Example: https://auth.example.com
       # Fill this in (and flip the flag above) when auth is ready.
       - key: JWT_AUTHORITY
@@ -48,7 +47,7 @@ services:
 
       # ── Enterprise Portal session validation (POS location APIs) ──
       - key: PORTAL_URL
-        value: https://br-auth-three.vercel.app
+        sync: false
       - key: PORTAL_SYSTEM_NAME
         value: POS
       - key: PORTAL_SYSTEM_SECRET
@@ -65,7 +64,7 @@ services:
       # Public origin of the deployed web-pos (Vercel). No trailing slash.
       # Set after the frontend is deployed, then redeploy.
       - key: WEB_POS_URL
-        value: ""
+        sync: false
 
       # ── SCMS integration (owned by another team; optional for POS demo) ──
       # Left blank on purpose; the app falls back to a default and works without it.
@@ -90,10 +89,10 @@ services:
       # Rollout switch. "false" means zero outbound audit calls; set it back to
       # "false" and redeploy to stop delivery. Enable after the staging smoke test.
       - key: AUDIT_SERVICE_ENABLED
-        value: "false"
+        sync: false
       # Gateway origin, no trailing slash. Events go to {POS_GATEWAY_URL}/audit/events.
       - key: POS_GATEWAY_URL
-        value: ""
+        sync: false
       # Server-only Caller key the gateway owners issued for "pos". Set it in the dashboard.
       - key: POS_GATEWAY_CALLER_KEY
         sync: false
