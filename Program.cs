@@ -228,6 +228,17 @@ builder.Services.AddHttpClient(Applications.SalesReportSubmissions.AppsScriptMai
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddSingleton<Applications.SalesReportSubmissions.IReportMailer, Applications.SalesReportSubmissions.AppsScriptMailer>();
 builder.Services.AddScoped<Applications.SalesReportSubmissions.SalesReportSubmissionService>();
+// The all-locations Sales Summary, auto-submitted daily at 10 PM Manila (issue #64). Runs once the email
+// setup above is complete, unless SALES_REPORT_SCHEDULE_ENABLED=false; the GitHub workflow
+// sales-summary-schedule.yml wakes a sleeping instance with SALES_REPORT_CRON_SECRET.
+builder.Services.AddScoped<Applications.SalesReportSubmissions.IScheduledSalesSummaryReader, Applications.SalesReportSubmissions.AllLocationsSalesSummaryReader>();
+builder.Services.AddScoped<Applications.SalesReportSubmissions.ScheduledSalesSummaryService>(sp => new(
+    sp.GetRequiredService<Infrastructures.Persistence.PosDbContext>(),
+    sp.GetRequiredService<Applications.SalesReportSubmissions.IScheduledSalesSummaryReader>(),
+    sp.GetRequiredService<Applications.SalesReportSubmissions.IReportMailer>(),
+    sp.GetRequiredService<Applications.SalesReportSubmissions.SalesReportSubmissionOptions>(),
+    sp.GetRequiredService<ILogger<Applications.SalesReportSubmissions.ScheduledSalesSummaryService>>()));
+builder.Services.AddHostedService<Applications.SalesReportSubmissions.ScheduledSalesSummaryBackgroundService>();
 
 // Lalamove courier tracking for institutional shipments (issue #31). Off unless
 // LALAMOVE_INTEGRATION=true: then linked bookings are looked up, signed webhooks are applied and a

@@ -1582,6 +1582,9 @@ namespace api_pos.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("CutoffAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Error")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1600,12 +1603,18 @@ namespace api_pos.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<DateTime?>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("GmailMessageId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
                     b.Property<decimal>("GrossSales")
                         .HasColumnType("numeric(14,2)");
+
+                    b.Property<DateTime?>("LastAttemptAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int?>("LocationId")
                         .HasColumnType("integer");
@@ -1639,6 +1648,9 @@ namespace api_pos.Migrations
                         .HasColumnType("character varying(40)")
                         .HasDefaultValue("sales-summary");
 
+                    b.Property<DateOnly?>("ScheduledFor")
+                        .HasColumnType("date");
+
                     b.Property<string>("ScopeLabel")
                         .IsRequired()
                         .HasMaxLength(300)
@@ -1664,6 +1676,13 @@ namespace api_pos.Migrations
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Manual");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -1695,6 +1714,11 @@ namespace api_pos.Migrations
 
                     b.HasIndex("Reference")
                         .IsUnique();
+
+                    b.HasIndex("ScheduledFor")
+                        .IsUnique()
+                        .HasDatabaseName("IX_SalesReportSubmissions_ScheduledFor")
+                        .HasFilter("\"ScheduledFor\" IS NOT NULL");
 
                     b.ToTable("SalesReportSubmissions");
                 });
