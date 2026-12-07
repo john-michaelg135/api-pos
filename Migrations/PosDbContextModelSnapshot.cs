@@ -2212,6 +2212,10 @@ namespace api_pos.Migrations
                     b.Property<int?>("ReceivedBy")
                         .HasColumnType("integer");
 
+                    b.Property<string>("ReceivedByName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
                     b.Property<string>("TransferId")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
@@ -2384,8 +2388,28 @@ namespace api_pos.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("LoggedByName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("LoggedByUserId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ReceiptNotes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<DateTime?>("ReceivedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReceivedByName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("ReceivedByUserId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<DateTime?>("ReconciledAt")
                         .HasColumnType("timestamp with time zone");
@@ -2444,6 +2468,10 @@ namespace api_pos.Migrations
 
                     b.Property<int>("DamagedQuantity")
                         .HasColumnType("integer");
+
+                    b.Property<string>("DiscrepancyReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
 
                     b.Property<string>("ProductId")
                         .IsRequired()

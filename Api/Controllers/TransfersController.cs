@@ -121,10 +121,54 @@ public class TransfersController : ControllerBase
         {
             return NotFound(new { success = false, message = ex.Message });
         }
+        catch (ReceiverNotEligibleException ex)
+        {
+            // The UI reloads the branch roster and keeps the counts.
+            return BadRequest(new { success = false, code = "receiver_ineligible", message = ex.Message });
+        }
+        catch (ReceiverDirectoryUnavailableException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { success = false, code = "roster_unavailable", message = ex.Message });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { success = false, message = ex.Message });
         }
+    }
+
+    // GET api-pos/transfers/{transferId}/receivers — who can be named as having taken the delivery:
+    // active employees of its destination branch, with the signed-in manager as default when eligible.
+    [HttpGet("{transferId}/receivers")]
+    [ProducesResponseType(typeof(TransferReceiversDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetReceivers(string transferId, [FromServices] TransferReceivingService receiving)
+    {
+        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+        try
+        {
+            return Ok(await receiving.GetReceiversAsync(transferId, HttpContext.RequestAborted));
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { success = false, message = ex.Message });
+        }
+        catch (ReceiverDirectoryUnavailableException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { success = false, code = "roster_unavailable", message = ex.Message });
+        }
+    }
+
+    // GET api-pos/transfers/{transferId}/receipt — a received delivery's details for Stock History.
+    // Same access as the branch's stock history; another branch's receipt reads as not found.
+    [HttpGet("{transferId}/receipt")]
+    [ProducesResponseType(typeof(TransferReceiptDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetReceipt(string transferId, [FromServices] TransferReceivingService receiving)
+    {
+        if (HttpContext.GetCurrentUser() is null)
+            return Unauthorized(new { message = "A valid POS session is required." });
+        var receipt = await receiving.GetReceiptAsync(transferId, HttpContext.RequestAborted);
+        if (receipt is null || PosRoleAuthorization.RequireLocationAccess(HttpContext, receipt.LocationId) is not null)
+            return NotFound(new { success = false, message = "Receipt not found." });
+        return Ok(receipt);
     }
 
     /// <summary>

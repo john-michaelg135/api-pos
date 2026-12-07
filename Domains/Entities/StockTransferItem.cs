@@ -17,6 +17,8 @@ public class StockTransferItem
     public int? ReceivedQuantity { get; set; }
     // Quantity reported damaged/short on receipt.
     public int DamagedQuantity { get; set; }
+    // Why fewer than the expected units went into stock (null when the line matched).
+    public string? DiscrepancyReason { get; set; }
 
     public StockTransfer? Transfer { get; set; }
 }

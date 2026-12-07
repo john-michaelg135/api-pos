@@ -85,7 +85,7 @@ public class ReconciliationService : IReconciliationService
         {
             try
             {
-                await _scmsClient.UpdateTransferStatusAsync(transfer.TransferId, "Completed");
+                await ResendReceiptAsync(transfer);
                 transfer.StatusSyncState = "Acknowledged";
                 transfer.StatusSyncedAt = DateTime.UtcNow;
                 result.StatusCallbackResent = true;
@@ -105,10 +105,18 @@ public class ReconciliationService : IReconciliationService
         return result;
     }
 
+    // A delivery booked through Receive Stock re-sends its receive confirmation, built from what
+    // was saved (original receiver and receipt time). Older receipts only had the status callback.
+    private Task ResendReceiptAsync(StockTransfer transfer) =>
+        transfer.LoggedByUserId is not null
+            ? _scmsClient.SendReceiveConfirmationAsync(transfer.TransferId, TransferReceivingService.BuildConfirmation(transfer))
+            : _scmsClient.UpdateTransferStatusAsync(transfer.TransferId, "Completed");
+
     public async Task<int> RetryFailedStatusCallbacksAsync(CancellationToken cancellationToken = default)
     {
         // Transfers received in POS but not yet acknowledged by SCM (Pending or Failed).
         var pending = await _db.StockTransfers
+            .Include(t => t.Items)
             .Where(t => t.ReceivedAt != null && t.StatusSyncState != "Acknowledged")
             .ToListAsync(cancellationToken);
 
@@ -120,7 +128,7 @@ public class ReconciliationService : IReconciliationService
 
             try
             {
-                await _scmsClient.UpdateTransferStatusAsync(transfer.TransferId, "Completed");
+                await ResendReceiptAsync(transfer);
                 transfer.StatusSyncState = "Acknowledged";
                 transfer.StatusSyncedAt = DateTime.UtcNow;
                 healed++;

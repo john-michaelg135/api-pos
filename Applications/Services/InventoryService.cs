@@ -499,6 +499,10 @@ private readonly IAuditLogService _auditLogService;
                 && (!to.HasValue || receiving.ReceivedAt < to.Value))
             .ToListAsync();
 
+        // Receipts from an IMS delivery link to it, so Stock History can open the receipt.
+        var transferByMovementId = legacyReceivings
+            .Where(receiving => receiving.TransferId is { Length: > 0 })
+            .ToDictionary(receiving => -1_000_000_000L - receiving.ReceivingId, receiving => receiving.TransferId!);
         movements.AddRange(legacyReceivings
             .Where(receiving => !movements.Any(m =>
                 m.MovementType == "Receipt"
@@ -667,6 +671,7 @@ private readonly IAuditLogService _auditLogService;
                         Reference = m.Reference,
                         Notes = m.Notes,
                         OrderId = m.OrderId,
+                        TransferId = transferByMovementId.GetValueOrDefault(m.StockMovementId),
                         OccurredAt = m.OccurredAt,
                         QuantityBefore = before,
                         QuantityAfter = running,
