@@ -613,10 +613,12 @@ public class StockRequestTests
 
         f.Pos.SignIn(Manager);
         f.Ims.Respond = _ => FakeIms.Status(HttpStatusCode.OK, "{}");
-        var receiving = new TransferReceivingService(f.Pos.Db, f.Client, f.Pos.Accessor, NullLogger.For<TransferReceivingService>(), f.Pos.Audit);
+        var receiving = new TransferReceivingService(f.Pos.Db, f.Client, f.Pos.Accessor, NullLogger.For<TransferReceivingService>(), f.Pos.Audit,
+            new FakeStaffDirectory(new Applications.Interfaces.PortalPosUser(Manager.PortalUserId!, "mira", "Mira", "Reyes", "mira@example.test", "Manager")));
         var line = f.Pos.Db.StockTransferItems.Single();
         await receiving.ReceiveAsync("trans_900", new ReceiveTransferRequest
         {
+            ReceivedByUserId = Manager.PortalUserId,
             Lines = [new ReceiveTransferLineRequest { LineId = line.Id, ReceivedQuantity = 3, DamagedQuantity = 1, DiscrepancyReason = "One pouch torn" }],
         });
 

@@ -13,6 +13,8 @@ public class StockMovementResponseDto
     public string? Reference { get; set; }
     public string? Notes { get; set; }
     public int? OrderId { get; set; }
+    /// <summary>The IMS delivery a receipt came from; opens its receipt details.</summary>
+    public string? TransferId { get; set; }
     public DateTime OccurredAt { get; set; }
     public int QuantityBefore { get; set; }
     public int QuantityAfter { get; set; }

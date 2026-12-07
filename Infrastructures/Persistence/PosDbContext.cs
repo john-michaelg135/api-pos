@@ -395,7 +395,8 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.ReceivedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
             entity.Property(e => e.TransferId).HasMaxLength(50);
             entity.HasIndex(e => e.TransferId);
-            // ReceivedBy references users in auth_db — stored as plain int, no FK constraint
+            // ReceivedBy is a PosStaffUsers number, stored as plain int (no FK constraint)
+            entity.Property(e => e.ReceivedByName).HasMaxLength(150);
 
             entity.HasOne(e => e.Variation)
                 .WithMany()
@@ -420,6 +421,11 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.StatusSyncState).IsRequired().HasMaxLength(20).HasDefaultValue("Pending");
             entity.Property(e => e.ReconciliationState).IsRequired().HasMaxLength(20).HasDefaultValue("Unreconciled");
             entity.Property(e => e.StockRequestId).HasMaxLength(50);
+            entity.Property(e => e.ReceivedByUserId).HasMaxLength(100);
+            entity.Property(e => e.ReceivedByName).HasMaxLength(150);
+            entity.Property(e => e.LoggedByUserId).HasMaxLength(100);
+            entity.Property(e => e.LoggedByName).HasMaxLength(150);
+            entity.Property(e => e.ReceiptNotes).HasMaxLength(500);
 
             entity.HasMany(e => e.Items)
                 .WithOne(i => i.Transfer)
@@ -476,6 +482,7 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.Sku).HasMaxLength(100);
             entity.Property(e => e.ProductName).HasMaxLength(150);
             entity.Property(e => e.Quantity).IsRequired();
+            entity.Property(e => e.DiscrepancyReason).HasMaxLength(300);
         });
 
         modelBuilder.Entity<OrderStatusHistory>(entity =>
