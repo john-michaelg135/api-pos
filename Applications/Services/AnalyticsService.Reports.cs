@@ -337,7 +337,6 @@ public partial class AnalyticsService
         };
         report.Scope.DateBasis = "Sales when completed, credited to the employee recorded on the sale; a return lowers that same employee's sales on the day it was approved.";
         report.Scope.Limitations.Add("Hours worked come from drawer shifts the employee both opened and counted; other employees' hours aren't recorded, so they show as unavailable.");
-        report.Scope.Limitations.Add("Upsells aren't recorded by the POS, so they show as unavailable and aren't ranked.");
         report.Scope.Limitations.Add("A refund's approver appears in Discounts, Voids & Refunds, not here: approving a refund earns no credit for the sale.");
         return Seal(report, report.Scope, filter.LocationId);
     }
@@ -371,7 +370,6 @@ public partial class AnalyticsService
                     Transactions = transactions,
                     AverageTransaction = transactions > 0 ? Math.Round(sales / transactions, 2) : null,
                     HoursWorked = hours.TryGetValue((g.Key.Staff, g.Key.Branch), out var h) ? h : null,
-                    Upsells = null,
                 };
             })
             .OrderByDescending(r => r.NetSales)

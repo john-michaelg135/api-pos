@@ -249,8 +249,6 @@ public class EmployeePerformanceRowDto
     public decimal? AverageTransaction { get; set; }
     /// <summary>Hours from drawer shifts the employee both opened and counted; null when no such shift exists.</summary>
     public decimal? HoursWorked { get; set; }
-    /// <summary>Null: the POS doesn't record upsells.</summary>
-    public int? Upsells { get; set; }
     public int Rank { get; set; }
 }
 
