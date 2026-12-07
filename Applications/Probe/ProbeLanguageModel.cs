@@ -263,8 +263,22 @@ public static class ProbeText
     {
         foreach (var value in (privateValues ?? []).Where(v => v.Trim().Length > 1).Distinct().OrderByDescending(v => v.Length))
             text = Regex.Replace(text, $@"(?<![\p{{L}}\p{{N}}]){Regex.Escape(value.Trim())}(?![\p{{L}}\p{{N}}])", "[private]", RegexOptions.IgnoreCase);
-        return Phone.Replace(Email.Replace(text, "[email]"), "[number]");
+        text = Email.Replace(text, "[email]");
+        // An order reference (ORD-20261205-0004) looks like a phone number but is how a person names a flagged order (issue #55).
+        // Each is set aside under a digit-free placeholder, so a phone number written next to one is still masked.
+        var orders = new List<string>();
+        text = OrderReference.Replace(text, m =>
+        {
+            orders.Add(m.Value.ToUpperInvariant());
+            return $"\uE000{new string('a', orders.Count)}\uE001";
+        });
+        text = Phone.Replace(text, "[number]");
+        for (var i = orders.Count; i >= 1; i--) text = text.Replace($"\uE000{new string('a', i)}\uE001", orders[i - 1]);
+        return text;
     }
+
+    /// <summary>An order number as POS writes it, ORD-YYYYMMDD-####, in any case.</summary>
+    public static readonly Regex OrderReference = new(@"(?<![\p{L}\p{N}-])ORD-\d{8}-\d{4}(?![\p{L}\p{N}])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static string Norm(string n) => n.Replace(",", string.Empty);
 

@@ -108,8 +108,24 @@ endpoints with streaming and tool calls. A provider that fails before its first 
 temperature 0.2, 900 output tokens, at most 5 rounds of look-ups, 45 seconds, no retries. With no keys, Predictive
 restocking still shows the list (average pace) and a typed question gets 503. Prompts and provider errors are never logged.
 
-**Look-ups**: `restockForecast`, `productSales`, `periodFigures`, `refundsFor`, all read-only and for the caller's scope.
-No customer, cashier, Senior/PWD, GCash reference or order number is ever sent.
+**Look-ups**: `restockForecast`, `productSales`, `periodFigures`, `refundsFor`, `flaggedOrder`, all read-only and for the
+caller's scope. No customer, cashier, reviewer, Senior/PWD or GCash reference is ever sent. Order numbers are sent only
+for anomaly alerts in the caller's scope (issue #55), so Copilot can name the order it explains.
+
+**Scope and grounding (issue #55)** (`ProbeAdvisorScope`):
+
+- Every question is classified on the server. A request that is only code (any language or length, POS-themed or not)
+  or an unrelated task gets a fixed redirect with one related question to ask instead. The model isn't asked and the
+  question doesn't count against the daily cap. A branch question mixed with code is answered for the branch part only,
+  and the model is told to decline the rest. "Which product code is running low?" is an inventory question.
+- Fenced code a model writes anyway is left out as the answer streams, and earlier answers go back without their code.
+- An order reference (`ORD-YYYYMMDD-####`) in the latest message, or for a follow-up the most recent one earlier, is
+  looked up fresh in the caller's scope with `ProbeAnomalyAlertService.FindByOrderAsync`, whatever the alert's status.
+  Copilot gets the status, findings, figures, what isn't recorded and a `/probe?alert=` link. An order at another branch
+  reads exactly like an unknown one. Masking keeps order references and still masks phone numbers next to them.
+- The Model accuracy report (`ModelReportAsync`, the same report and scope as the Probe page) is in every snapshot:
+  training date and window, metrics against proxy labels, review counts at the branch, and the limits (no model, no
+  metrics, no or few reviews, history replay pending, failed read). Copilot never suggests model settings or retraining.
 
 **Daily cap**: 40 questions a person a Philippine day, reserved before the model is asked under a per-person advisory
 lock. A failed answer gives the question back. Each answer is kept in `ProbeAdvisorMessages` (migration

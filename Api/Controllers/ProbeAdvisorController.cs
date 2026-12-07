@@ -113,6 +113,14 @@ public class ProbeAdvisorController : ControllerBase
         var restockAsked = intent == ProbeAdvisorService.RestockIntent;
         if (!_model.Configured && !restockAsked) return Status(StatusCodes.Status503ServiceUnavailable, NotSetUp);
 
+        // Code and unrelated tasks get the same short redirect every time, without the model or a question from today's cap (issue #55).
+        var kind = restockAsked ? ProbeAskKind.Branch : ProbeAdvisorScope.Classify(turns[^1].Text);
+        if (kind == ProbeAskKind.OffTopic)
+        {
+            await RedirectAsync(viewer!, scope!, turns[^1].Text);
+            return new EmptyResult();
+        }
+
         var now = DateTime.UtcNow;
         var question = ProbeAdvisorService.MaskedTurnText(turns[^1].Text.Trim());
         ProbeAdvisorReservation? reservation;
@@ -127,8 +135,29 @@ public class ProbeAdvisorController : ControllerBase
         if (reservation is null)
             return Status(StatusCodes.Status429TooManyRequests, $"You've used today's {ProbeAdvisorService.DailyCap} questions. They reset at midnight.");
 
-        await StreamAsync(viewer!, scope!, turns, restockAsked, reservation, now);
+        await StreamAsync(viewer!, scope!, turns, restockAsked, kind == ProbeAskKind.Mixed, reservation, now);
         return new EmptyResult();
+    }
+
+    private void StartStream()
+    {
+        Response.StatusCode = StatusCodes.Status200OK;
+        Response.ContentType = "application/x-ndjson; charset=utf-8";
+        // no-transform keeps proxies (the web-pos rewrite included) from compressing, which would hold the stream back.
+        Response.Headers.CacheControl = "private, no-store, no-transform";
+        Response.Headers["X-Accel-Buffering"] = "no";
+        HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+    }
+
+    /// <summary>The fixed answer to code or an unrelated task, in the same stream shape as an answer.</summary>
+    private async Task RedirectAsync(ProbeViewer viewer, ProbeScope scope, string text)
+    {
+        int left;
+        try { left = await _advisor.LeftTodayAsync(viewer.StaffId, DateTime.UtcNow, HttpContext.RequestAborted); }
+        catch (Exception) when (!HttpContext.RequestAborted.IsCancellationRequested) { left = ProbeAdvisorService.DailyCap; }
+        StartStream();
+        await WriteAsync(new { type = "text", delta = ProbeAdvisorScope.Redirect(text, scope.Name) });
+        await WriteAsync(new { type = "done", left, model = (string?)null });
     }
 
     private async Task WriteAsync(object evt)
@@ -139,15 +168,10 @@ public class ProbeAdvisorController : ControllerBase
         await Response.Body.FlushAsync(CancellationToken.None);
     }
 
-    private async Task StreamAsync(ProbeViewer viewer, ProbeScope scope, List<ProbeChatTurn> turns, bool restockAsked, ProbeAdvisorReservation reservation, DateTime now)
+    private async Task StreamAsync(ProbeViewer viewer, ProbeScope scope, List<ProbeChatTurn> turns, bool restockAsked, bool mixed, ProbeAdvisorReservation reservation, DateTime now)
     {
         var aborted = HttpContext.RequestAborted;
-        Response.StatusCode = StatusCodes.Status200OK;
-        Response.ContentType = "application/x-ndjson; charset=utf-8";
-        // no-transform keeps proxies (the web-pos rewrite included) from compressing, which would hold the stream back.
-        Response.Headers.CacheControl = "private, no-store, no-transform";
-        Response.Headers["X-Accel-Buffering"] = "no";
-        HttpContext.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+        StartStream();
 
         var used = new List<object>();
         ProbeRestockList? restock = null;
@@ -188,13 +212,14 @@ public class ProbeAdvisorController : ControllerBase
             ProbeChatAnswer? answer = null;
             if (_model.Configured)
             {
-                var snapshot = await _advisor.SnapshotAsync(viewer, scope, restock, now, aborted);
                 var asked = ProbeAdvisorService.TrimTurns(turns);
+                // Orders named in the conversation and the model report are read fresh for this scope (issue #55).
+                var snapshot = await _advisor.SnapshotAsync(viewer, scope, restock, now, asked, aborted);
                 if (restockAsked)
                     asked[^1] = new ProbeChatTurn("user", "Predictive restocking: which items should I request, and why? Explain the restock list.");
                 answer = await _model.StartAsync(new ProbeChatRequest
                 {
-                    System = $"{ProbeAdvisorService.SystemFor(viewer, scope)}\n\n## Branch snapshot\n{snapshot}",
+                    System = $"{ProbeAdvisorService.SystemFor(viewer, scope)}{(mixed ? "\n" + ProbeAdvisorScope.MixedNote : "")}\n\n## Branch snapshot\n{snapshot}",
                     Turns = asked,
                     Tools = ProbeAdvisorService.Tools,
                     BeforeAttempt = () => used.Clear(),
@@ -222,15 +247,20 @@ public class ProbeAdvisorController : ControllerBase
             }
 
             model = answer.Model;
-            text.Append(answer.First);
-            await WriteAsync(new { type = "text", delta = answer.First });
+            // A model that writes code anyway has it left out as the answer streams (issue #55).
+            var code = new ProbeCodeFilter();
+            async Task Send(string piece)
+            {
+                if (piece.Length == 0) return;
+                text.Append(piece);
+                await WriteAsync(new { type = "text", delta = piece });
+            }
+            await Send(code.Push(answer.First));
             try
             {
                 await foreach (var delta in answer.Rest.WithCancellation(aborted))
-                {
-                    text.Append(delta);
-                    await WriteAsync(new { type = "text", delta });
-                }
+                    await Send(code.Push(delta));
+                await Send(code.End());
             }
             catch (OperationCanceledException) when (aborted.IsCancellationRequested)
             {
