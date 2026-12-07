@@ -15,4 +15,7 @@ public interface IRefundService
 
     // Supporting: get all refund requests for manager review
     Task<List<RefundResponseDto>> GetAllRefundsAsync();
+
+    /// <summary>One refund request (issue #66: replays and conflict answers).</summary>
+    Task<RefundResponseDto?> GetRefundAsync(int refundRequestId);
 }

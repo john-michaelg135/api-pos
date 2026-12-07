@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Applications.Interfaces;
 using Api.Contracts.OrderManagement;
 using Api.Middlewares;
+using Applications.RequestProtection;
 
 namespace Api.Controllers;
 
@@ -11,11 +12,46 @@ namespace Api.Controllers;
 public class OrderManagementController : ControllerBase
 {
     private readonly IOrderManagementService _orderManagementService;
+    private readonly OrderDecisionRunner _decisions;
 
-    public OrderManagementController(IOrderManagementService orderManagementService)
+    public OrderManagementController(IOrderManagementService orderManagementService, OrderDecisionRunner decisions)
     {
         _orderManagementService = orderManagementService;
+        _decisions = decisions;
     }
+
+    /// <summary>
+    /// Issue #66: the answer to one order decision. A replay (same Idempotency-Key) answers like the first
+    /// time, marked Idempotent-Replayed. A decision the order no longer allows answers 409 with the order's
+    /// current state, so the other terminal sees what was decided.
+    /// </summary>
+    private IActionResult Decided(DecisionResult<OrderManagementResponseDto> result, int orderId)
+    {
+        switch (result.Outcome)
+        {
+            case DecisionOutcome.Done:
+                return Ok(result.Value);
+            case DecisionOutcome.Replayed:
+                Response.Headers["Idempotent-Replayed"] = "true";
+                return Ok(result.Value);
+            case DecisionOutcome.Conflict:
+                return OrderConflict(result.Message!, result.Value);
+            case DecisionOutcome.KeyReused:
+                return UnprocessableEntity(new { message = result.Message, field = "operation" });
+            default:
+                return NotFound($"Order with ID {orderId} not found.");
+        }
+    }
+
+    private ObjectResult OrderConflict(string message, OrderManagementResponseDto? current) =>
+        Conflict(new
+        {
+            message,
+            conflict = true,
+            currentStatus = current?.OrderStatus,
+            paymentStatus = current?.PaymentStatus,
+            order = current,
+        });
 
     // ── POS-013: Online order approval queue ──
 
@@ -31,6 +67,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/approve
     [HttpPut("orders/{orderId:int}/approve")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This order is already being approved. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -40,9 +79,9 @@ public class OrderManagementController : ControllerBase
         if (dto == null) return BadRequest("Approval data is required.");
         try
         {
-            var order = await _orderManagementService.ApproveOrderAsync(orderId, dto);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "approve-order", dto,
+                () => _orderManagementService.ApproveOrderAsync(orderId, dto),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -52,6 +91,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/reject
     [HttpPut("orders/{orderId:int}/reject")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This order is already being rejected. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -62,9 +104,9 @@ public class OrderManagementController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.RejectionRemarks)) return BadRequest("Rejection remarks are required.");
         try
         {
-            var order = await _orderManagementService.RejectOrderAsync(orderId, dto);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "reject-order", dto,
+                () => _orderManagementService.RejectOrderAsync(orderId, dto),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -87,6 +129,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/confirm-delivery
     [HttpPut("orders/{orderId:int}/confirm-delivery")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This delivery is already being confirmed. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -95,9 +140,9 @@ public class OrderManagementController : ControllerBase
         if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
         try
         {
-            var order = await _orderManagementService.ConfirmDeliveryAsync(orderId, confirmedBy);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "confirm-delivery", new { confirmedBy },
+                () => _orderManagementService.ConfirmDeliveryAsync(orderId, confirmedBy),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -109,6 +154,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/confirm-institutional-delivery
     [HttpPut("orders/{orderId:int}/confirm-institutional-delivery")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This delivery is already being confirmed. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -119,9 +167,9 @@ public class OrderManagementController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.ReceivedBy)) return BadRequest("Received by is required.");
         try
         {
-            var order = await _orderManagementService.ConfirmInstitutionalDeliveryAsync(orderId, dto);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "confirm-institutional-delivery", dto,
+                () => _orderManagementService.ConfirmInstitutionalDeliveryAsync(orderId, dto),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -195,6 +243,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/status
     [HttpPut("orders/{orderId:int}/status")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This order is already being updated. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -204,9 +255,9 @@ public class OrderManagementController : ControllerBase
         if (dto == null) return BadRequest("Status data is required.");
         try
         {
-            var order = await _orderManagementService.UpdateOrderStatusAsync(orderId, dto);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "update-status", dto,
+                () => _orderManagementService.UpdateOrderStatusAsync(orderId, dto),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -220,6 +271,8 @@ public class OrderManagementController : ControllerBase
     // Body: { gcashReference, gcashReceiptReference, attemptId } (issue #28). A conflict names the input
     // to fix ({ message, field }); the order and its balance are left untouched.
     [HttpPut("orders/{orderId:int}/complete-payment")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This payment is already being recorded. Please wait a moment.")]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -236,6 +289,33 @@ public class OrderManagementController : ControllerBase
         catch (Applications.GcashPayments.GcashEvidenceException ex)
         {
             return StatusCode(ex.Status, new { message = ex.Message, field = ex.Field });
+        }
+        catch (OrderStateConflictException ex)
+        {
+            return OrderConflict(ex.Message, await _orderManagementService.GetOrderAsync(orderId));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+    }
+
+    // GET api-pos/order-management/orders/{orderId}/complete-payment/{attemptId}
+    // Issue #66: after a lost Complete Payment response, what that attempt did. Not throttled, so a terminal
+    // can check during the cooldown.
+    [HttpGet("orders/{orderId:int}/complete-payment/{attemptId}")]
+    [ProducesResponseType(typeof(PaymentAttemptStatusDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetPaymentAttempt(int orderId, string attemptId)
+    {
+        if (PosRoleAuthorization.RequireCashierOrManager(HttpContext) is { } denied) return denied;
+        if (string.IsNullOrWhiteSpace(attemptId) || attemptId.Length > 100) return BadRequest("Attempt id is required.");
+        Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var status = await _orderManagementService.GetPaymentAttemptAsync(orderId, attemptId);
+            if (status == null) return NotFound($"Order with ID {orderId} not found.");
+            return Ok(status);
         }
         catch (InvalidOperationException ex)
         {
@@ -269,6 +349,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/request-refund
     [HttpPut("orders/{orderId:int}/request-refund")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This refund request is already being sent. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -278,9 +361,9 @@ public class OrderManagementController : ControllerBase
         if (dto == null || string.IsNullOrWhiteSpace(dto.Reason)) return BadRequest("Refund reason is required.");
         try
         {
-            var order = await _orderManagementService.RequestRefundAsync(orderId, dto.Reason, dto.ProofImage, dto.Items, dto.ProofReference);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "request-refund", dto,
+                () => _orderManagementService.RequestRefundAsync(orderId, dto.Reason, dto.ProofImage, dto.Items, dto.ProofReference),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -298,6 +381,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/approve-refund
     [HttpPut("orders/{orderId:int}/approve-refund")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This refund is already being approved. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -308,9 +394,10 @@ public class OrderManagementController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.PinCode)) return BadRequest("Manager PIN is required.");
         try
         {
-            var order = await _orderManagementService.ApproveRefundAsync(orderId, dto.ApprovedBy, dto.PinCode);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "approve-refund", dto,
+                () => _orderManagementService.ApproveRefundAsync(orderId, dto.ApprovedBy, dto.PinCode),
+                () => _orderManagementService.GetOrderAsync(orderId),
+                () => _orderManagementService.VerifyManagerPinAsync(dto.PinCode)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -320,6 +407,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/reject-refund
     [HttpPut("orders/{orderId:int}/reject-refund")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This refund is already being rejected. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -331,9 +421,10 @@ public class OrderManagementController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.PinCode)) return BadRequest("Manager PIN is required.");
         try
         {
-            var order = await _orderManagementService.RejectRefundAsync(orderId, dto.RejectedBy, dto.RejectionRemarks, dto.PinCode);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "reject-refund", dto,
+                () => _orderManagementService.RejectRefundAsync(orderId, dto.RejectedBy, dto.RejectionRemarks, dto.PinCode),
+                () => _orderManagementService.GetOrderAsync(orderId),
+                () => _orderManagementService.VerifyManagerPinAsync(dto.PinCode)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -345,6 +436,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/request-void
     [HttpPut("orders/{orderId:int}/request-void")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This void request is already being sent. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -354,9 +448,9 @@ public class OrderManagementController : ControllerBase
         if (dto == null || string.IsNullOrWhiteSpace(dto.Reason)) return BadRequest("Void reason is required.");
         try
         {
-            var order = await _orderManagementService.RequestVoidAsync(orderId, dto.Reason);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "request-void", dto,
+                () => _orderManagementService.RequestVoidAsync(orderId, dto.Reason),
+                () => _orderManagementService.GetOrderAsync(orderId)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -366,6 +460,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/approve-void
     [HttpPut("orders/{orderId:int}/approve-void")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This void is already being approved. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -375,9 +472,10 @@ public class OrderManagementController : ControllerBase
         if (dto == null) return BadRequest("Approval data is required.");
         try
         {
-            var order = await _orderManagementService.ApproveVoidAsync(orderId, dto.ApprovedBy, dto.PinCode);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "approve-void", dto,
+                () => _orderManagementService.ApproveVoidAsync(orderId, dto.ApprovedBy, dto.PinCode),
+                () => _orderManagementService.GetOrderAsync(orderId),
+                () => _orderManagementService.VerifyManagerPinAsync(dto.PinCode)), orderId);
         }
         catch (InvalidOperationException ex)
         {
@@ -387,6 +485,9 @@ public class OrderManagementController : ControllerBase
 
     // PUT api-pos/order-management/orders/{orderId}/reject-void
     [HttpPut("orders/{orderId:int}/reject-void")]
+    [RateLimit(Policy = RateLimitPolicies.Transaction, WindowSeconds = 5, MaxRequests = 1, Target = "orderId", HonorsOperationKey = true,
+        Message = "This void is already being rejected. Please wait a moment.")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -398,9 +499,10 @@ public class OrderManagementController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.PinCode)) return BadRequest("Manager PIN is required.");
         try
         {
-            var order = await _orderManagementService.RejectVoidAsync(orderId, dto.RejectedBy, dto.RejectionRemarks, dto.PinCode);
-            if (order == null) return NotFound($"Order with ID {orderId} not found.");
-            return Ok(order);
+            return Decided(await _decisions.RunAsync(DecisionTarget.Order(orderId), "reject-void", dto,
+                () => _orderManagementService.RejectVoidAsync(orderId, dto.RejectedBy, dto.RejectionRemarks, dto.PinCode),
+                () => _orderManagementService.GetOrderAsync(orderId),
+                () => _orderManagementService.VerifyManagerPinAsync(dto.PinCode)), orderId);
         }
         catch (InvalidOperationException ex)
         {

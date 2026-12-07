@@ -234,12 +234,17 @@ public class ProbeRunController : ControllerBase
     private readonly ProbeInsightService _insights;
     private readonly ProbeOptions _options;
     private readonly ILogger<ProbeRunController> _logger;
+    private readonly IProbeGenerationCapacity _capacity;
+    private readonly ProbeCapacityOptions _capacityOptions;
 
-    public ProbeRunController(ProbeInsightService insights, ProbeOptions options, ILogger<ProbeRunController> logger)
+    public ProbeRunController(ProbeInsightService insights, ProbeOptions options, ILogger<ProbeRunController> logger,
+        IProbeGenerationCapacity capacity, ProbeCapacityOptions capacityOptions)
     {
         _insights = insights;
         _options = options;
         _logger = logger;
+        _capacity = capacity;
+        _capacityOptions = capacityOptions;
     }
 
     public static bool Authorised(string? header, string? secret)
@@ -254,6 +259,15 @@ public class ProbeRunController : ControllerBase
     public async Task<IActionResult> Run()
     {
         if (!Authorised(Request.Headers.Authorization.ToString(), _options.CronSecret)) return Unauthorized();
+        // Issue #66: the run takes one shared generation slot. When all are busy it answers 503 with Retry-After;
+        // the workflow's curl retries. Stored insights stay readable meanwhile.
+        await using var slot = await _capacity.TryAcquireAsync(ProbeGenerationPurposes.Insights, "morning-run", HttpContext.RequestAborted);
+        if (slot is null)
+        {
+            Response.Headers.RetryAfter = _capacityOptions.RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "busy", message = "PROBE generation is at capacity. Try again shortly.", retryAfterSeconds = _capacityOptions.RetryAfterSeconds });
+        }
         try
         {
             var runs = await _insights.RunAsync(DateTime.UtcNow, HttpContext.RequestAborted);

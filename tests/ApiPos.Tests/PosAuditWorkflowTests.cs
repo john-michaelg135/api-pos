@@ -149,7 +149,7 @@ public class PosAuditWorkflowTests
 
         // A request refused before commit (already waiting for a manager) never reaches the writer.
         pos.Writer.Throw = null;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => orders.RequestRefundAsync(4821, "Again", null));
+        await Assert.ThrowsAsync<Applications.RequestProtection.OrderStateConflictException>(() => orders.RequestRefundAsync(4821, "Again", null));
         Assert.Empty(pos.Writer.Entries);
     }
 

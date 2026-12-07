@@ -465,7 +465,8 @@ public class ProbeAdvisorTests
         throw new HttpRequestException("dropped");
     }
 
-    private static ProbeAdvisorController Controller(PosHarness pos, IProbeChatModel chat, string role = "Manager", int[]? branches = null, bool header = true)
+    private static ProbeAdvisorController Controller(PosHarness pos, IProbeChatModel chat, string role = "Manager", int[]? branches = null, bool header = true,
+        IProbeGenerationCapacity? capacity = null)
     {
         pos.SignIn(PosHarness.Staff("mgr-1", "Mara Manager", role, branches ?? [Antipolo]));
         var http = (DefaultHttpContext)pos.Accessor.HttpContext!;
@@ -473,7 +474,8 @@ public class ProbeAdvisorTests
         if (header) http.Request.Headers[ProbeAdvisorController.AskHeader] = "1";
         var languageModel = new FakeModel(null);
         var insights = new ProbeInsightService(pos.Db, new ProbeFactsLoader(pos.Db), languageModel, pos.Audit, NullLogger.For<ProbeInsightService>());
-        return new ProbeAdvisorController(insights, Advisor(pos), chat, NullLogger.For<ProbeAdvisorController>())
+        return new ProbeAdvisorController(insights, Advisor(pos), chat, NullLogger.For<ProbeAdvisorController>(),
+            capacity ?? new ProbeGenerationCapacity(null, new ProbeCapacityOptions(), NullLogger.For<ProbeGenerationCapacity>()), new ProbeCapacityOptions())
         {
             ControllerContext = new ControllerContext { HttpContext = http },
         };
@@ -685,5 +687,84 @@ public class ProbeAdvisorTests
         Assert.DoesNotContain("print(1)", shown);
         Assert.Equal("Sure:\n" + ProbeAdvisorScope.CodeLeftOut + "\nAsk about stock instead.", shown);
         Assert.Equal(shown, Assert.Single(pos.Db.ProbeAdvisorMessages).Answer);
+    }
+
+    // ── Generation capacity (issue #66) ──
+
+    private static ProbeGenerationCapacity Capacity(int slots) =>
+        new(null, new ProbeCapacityOptions { Capacity = slots, RetryAfterSeconds = 15 }, NullLogger.For<ProbeGenerationCapacity>());
+
+    [Fact]
+    public async Task At_capacity_Copilot_answers_busy_without_using_a_question()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var capacity = Capacity(1);
+        await using var held = await capacity.TryAcquireAsync(ProbeGenerationPurposes.Insights, "morning-run");
+        var calls = 0;
+        var chat = new FakeChat(_ => { calls++; return Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "Ok.", Rest = Pieces() }); });
+        var controller = Controller(pos, chat, capacity: capacity);
+
+        var result = Assert.IsType<ObjectResult>(await controller.Ask(Ask()));
+
+        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("15", controller.Response.Headers.RetryAfter.ToString());
+        var body = JsonSerializer.SerializeToElement(result.Value);
+        Assert.Equal("busy", body.GetProperty("limit").GetString());
+        Assert.Equal(15, body.GetProperty("retryAfterSeconds").GetInt32());
+        Assert.Equal(0, calls);
+        Assert.Equal(ProbeAdvisorService.DailyCap, await Advisor(pos).LeftTodayAsync("mgr-1", DateTime.UtcNow));
+        Assert.Empty(pos.Db.ProbeAdvisorMessages);
+    }
+
+    [Fact]
+    public async Task The_daily_cap_answer_is_told_apart_from_busy()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var advisor = Advisor(pos);
+        for (var i = 0; i < ProbeAdvisorService.DailyCap; i++) await advisor.ReserveAsync(Manager(), Branch(), "q", null, DateTime.UtcNow);
+        var capacity = Capacity(1);
+
+        var result = Assert.IsType<ObjectResult>(await Controller(pos, new FakeChat(_ => Task.FromResult<ProbeChatAnswer?>(null)), capacity: capacity).Ask(Ask()));
+
+        Assert.Equal(429, result.StatusCode);
+        Assert.Equal("daily", JsonSerializer.SerializeToElement(result.Value).GetProperty("limit").GetString());
+        await using var free = await capacity.TryAcquireAsync(ProbeGenerationPurposes.Advisor, "x");
+        Assert.NotNull(free); // refused before generating: the slot was given back
+    }
+
+    public static TheoryData<string> Endings => new() { "answer", "model-error", "cut-off", "stopped" };
+
+    [Theory]
+    [MemberData(nameof(Endings))]
+    public async Task The_slot_is_given_back_however_the_answer_ends(string ending)
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var capacity = Capacity(1);
+        using var stop = new CancellationTokenSource();
+        var chat = new FakeChat(_ => ending switch
+        {
+            "answer" => Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "Ok.", Rest = Pieces(" Done.") }),
+            "model-error" => throw new HttpRequestException("model down"),
+            "cut-off" => Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "Sure", Rest = Breaks() }),
+            _ => Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "Sure", Rest = Stopped(stop) }),
+        });
+        var controller = Controller(pos, chat, capacity: capacity);
+        controller.HttpContext.RequestAborted = stop.Token;
+
+        await controller.Ask(Ask());
+
+        await using var again = await capacity.TryAcquireAsync(ProbeGenerationPurposes.Advisor, "next");
+        Assert.NotNull(again);
+    }
+
+    private static async IAsyncEnumerable<string> Stopped(CancellationTokenSource stop)
+    {
+        await Task.Yield();
+        yield return " and";
+        stop.Cancel();
+        stop.Token.ThrowIfCancellationRequested();
     }
 }

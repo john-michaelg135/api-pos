@@ -281,6 +281,30 @@ var connectionString = ConnectionStringFactory.Build();
 builder.Services.AddDbContext<PosDbContext>(options =>
     options.UseNpgsql(connectionString));
 
+// ── Repeated-request protection (issue #66) ──
+// Short-window throttles share one allowance across replicas in the API database (RATE_LIMIT_STORE=memory keeps
+// them per process); if the database is unreachable each replica falls back to its own memory. Order and refund
+// decisions are made exactly once by OrderDecisionRunner (row lock + Idempotency-Key record), with or without the
+// middleware. PROBE generation shares PROBE_GENERATION_CAPACITY slots. See RateLimitOptions / ProbeCapacityOptions.
+var requestDataSource = new Npgsql.NpgsqlDataSourceBuilder(connectionString).Build();
+builder.Services.AddSingleton(requestDataSource);
+var rateLimitOptions = RateLimitOptions.From(builder.Configuration);
+builder.Services.AddSingleton(rateLimitOptions);
+builder.Services.AddSingleton<InMemoryRateLimitStore>();
+builder.Services.AddSingleton<IRateLimitStore>(sp => rateLimitOptions.Store == RateLimitOptions.Memory
+    ? sp.GetRequiredService<InMemoryRateLimitStore>()
+    : new ResilientRateLimitStore(
+        new PostgresRateLimitStore(sp.GetRequiredService<Npgsql.NpgsqlDataSource>()),
+        sp.GetRequiredService<InMemoryRateLimitStore>(),
+        rateLimitOptions,
+        sp.GetRequiredService<ILogger<ResilientRateLimitStore>>()));
+builder.Services.AddScoped<Applications.RequestProtection.OrderDecisionRunner>();
+builder.Services.AddSingleton(Applications.Probe.ProbeCapacityOptions.From(builder.Configuration));
+builder.Services.AddSingleton<Applications.Probe.IProbeGenerationCapacity>(sp => new Applications.Probe.ProbeGenerationCapacity(
+    sp.GetRequiredService<Npgsql.NpgsqlDataSource>(),
+    sp.GetRequiredService<Applications.Probe.ProbeCapacityOptions>(),
+    sp.GetRequiredService<ILogger<Applications.Probe.ProbeGenerationCapacity>>()));
+
 // ── CORS for the web-pos frontend ──
 // Production: restrict to the deployed web-pos origin (WEB_POS_URL). Multiple
 // origins may be provided comma-separated. Local dev origins are always allowed.

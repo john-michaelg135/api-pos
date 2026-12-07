@@ -265,7 +265,7 @@ public class StaffAlertTests
         order.OrderStatus = "Shipped";
         await w.Pos.Db.SaveChangesAsync();
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => w.Orders.RequestVoidAsync(4821, "Customer changed mind"));
+        var error = await Assert.ThrowsAsync<Applications.RequestProtection.OrderStateConflictException>(() => w.Orders.RequestVoidAsync(4821, "Customer changed mind"));
 
         Assert.Contains("Shipped", error.Message);
         Assert.Equal("Shipped", order.OrderStatus);
