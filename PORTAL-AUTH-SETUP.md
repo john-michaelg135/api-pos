@@ -46,3 +46,28 @@ password opens a Neon Auth session, which api-pos signs out straight away. The
 password is never stored or logged. Five wrong passwords lock the reveal for
 that manager for 15 minutes. If `NEON_AUTH_BASE_URL` is missing, the reveal
 answers "Unable to verify your password" and never returns a PIN.
+
+## Remembered Portal answers and Server-Timing (issue #68)
+
+Every API call checks the `pos_session` handle with the Enterprise Portal. To keep
+pages fast, api-pos remembers the Portal's answer for one session and Module for
+**30 seconds**, the same window web-pos uses for page loads.
+
+- Only a grant (200) or a refusal (403) is remembered. An ended session
+  (`invalid_handle`), a Portal outage, a credential problem or a malformed answer
+  is never remembered, so it is asked again on the next call.
+- A revoked Module or a Role change at the Portal therefore takes effect within
+  30 seconds.
+- Calls that ask the same question at the same moment share one Portal call.
+  Routes that accept any of several Modules (`/locations/mine`, the Dashboard,
+  Probe, Starting Cash, the bell) ask them all at once and then read the answers
+  in the usual order, so the same Module and Role are chosen as before.
+- The handle is kept only as a SHA-256 hash, in memory, per api-pos process.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PORTAL_VALIDATION_CACHE_SECONDS` | `30` | How long an answer is reused. `0` turns it off; values above `60` are treated as `60`. |
+| `SERVER_TIMING_ENABLED` | `true` | Adds a `Server-Timing` header to every response: `portal` (Portal check, `cached` or `asked`), `db` (EF Core query time and count) and `app` (time until the response starts). `false` turns it off. |
+
+To read the timings, open DevTools → Network, pick a request and open **Timing**
+(web-pos forwards the header from api-pos).

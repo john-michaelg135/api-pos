@@ -278,8 +278,14 @@ builder.Services.AddScoped<Applications.Probe.ProbeAdvisorService>();
 // or the split POSTGRES_* vars for local docker. See ConnectionStringFactory.
 var connectionString = ConnectionStringFactory.Build();
 
-builder.Services.AddDbContext<PosDbContext>(options =>
-    options.UseNpgsql(connectionString));
+// Server-Timing (issue #68): each EF Core command's duration is added to the request's "db" entry.
+var serverTimingEnabled = ServerTimingMiddleware.Enabled(builder.Configuration);
+builder.Services.AddSingleton<DbTimingInterceptor>();
+builder.Services.AddDbContext<PosDbContext>((serviceProvider, options) =>
+{
+    options.UseNpgsql(connectionString);
+    if (serverTimingEnabled) options.AddInterceptors(serviceProvider.GetRequiredService<DbTimingInterceptor>());
+});
 
 // ── Repeated-request protection (issue #66) ──
 // Short-window throttles share one allowance across replicas in the API database (RATE_LIMIT_STORE=memory keeps
@@ -454,6 +460,10 @@ if (app.Environment.IsDevelopment())
 }
 
 // app.UseHttpsRedirection();
+
+// Server-Timing header on every response: Portal check, database and total time (issue #68).
+// SERVER_TIMING_ENABLED=false turns it off.
+if (serverTimingEnabled) app.UseMiddleware<ServerTimingMiddleware>();
 
 app.UseResponseCompression();
 
