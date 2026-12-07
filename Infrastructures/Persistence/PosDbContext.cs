@@ -353,6 +353,7 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.SignerName).IsRequired().HasMaxLength(200);
             entity.Property(e => e.SignerRole).IsRequired().HasMaxLength(50);
             entity.Property(e => e.ScopeLabel).IsRequired().HasMaxLength(300);
+            entity.Property(e => e.ReportType).IsRequired().HasMaxLength(40).HasDefaultValue("sales-summary");
             entity.Property(e => e.Fingerprint).IsRequired().HasMaxLength(64);
             entity.Property(e => e.GrossSales).HasColumnType("numeric(14,2)");
             entity.Property(e => e.NetSales).HasColumnType("numeric(14,2)");

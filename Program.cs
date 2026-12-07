@@ -88,6 +88,8 @@ builder.Services.AddHttpClient(NeonAuthPasswordVerifier.HttpClientName, client =
 builder.Services.AddScoped<IPosStaffIdentity, PosStaffIdentity>();
 builder.Services.AddScoped<IOrderManagementService, OrderManagementService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
+// Reports:RetailOverviewEnabled (default off): the Retail Overview is slow to build, so it is turned off for now.
+builder.Services.AddSingleton(Applications.Services.ReportSettings.From(builder.Configuration));
 builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>(); // Owner dashboard
 builder.Services.AddMemoryCache(); // Short-lived owner dashboard cache

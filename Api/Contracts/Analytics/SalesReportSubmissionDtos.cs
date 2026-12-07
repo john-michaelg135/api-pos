@@ -10,6 +10,16 @@ public class SubmitSalesReportDto
     /// <summary>Created by the signing dialog once per confirmation; repeats of it never send twice.</summary>
     public Guid ConfirmationKey { get; set; }
 
+    /// <summary>
+    /// Which report was signed: sales-summary (default), daily-sales, product-performance, inventory,
+    /// employee-performance or exceptions. Daily Sales takes the business day from DateFrom and needs a branch.
+    /// </summary>
+    public string? Report { get; set; }
+
+    /// <summary>Discounts, Voids &amp; Refunds only: the event type and status filters the signer reviewed.</summary>
+    public string? EventType { get; set; }
+    public string? EventStatus { get; set; }
+
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
 
@@ -39,6 +49,7 @@ public class SalesReportSubmissionDto
     public string Recipient { get; set; } = string.Empty;
     public string PeriodLabel { get; set; } = string.Empty;
     public string ScopeLabel { get; set; } = string.Empty;
+    public string ReportType { get; set; } = "sales-summary";
     public string SignerName { get; set; } = string.Empty;
     public DateTime SignedAt { get; set; }
     public DateTime? SentAt { get; set; }

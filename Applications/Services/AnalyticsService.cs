@@ -16,11 +16,17 @@ public partial class AnalyticsService : IAnalyticsService
     private readonly PosDbContext _db;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ShiftTotalsLoader _shiftTotals;
+    private readonly ReportSettings _settings;
 
-    public AnalyticsService(PosDbContext db, IHttpContextAccessor httpContextAccessor, ShiftTotalsLoader? shiftTotals = null)
+    public AnalyticsService(
+        PosDbContext db,
+        IHttpContextAccessor httpContextAccessor,
+        ShiftTotalsLoader? shiftTotals = null,
+        ReportSettings? settings = null)
     {
         _db = db;
         _httpContextAccessor = httpContextAccessor;
+        _settings = settings ?? ReportSettings.Default;
         _shiftTotals = shiftTotals ?? ((ids, asOf, ct) => ShiftCashCalculator.CalculateAsync(db, ids, asOf, ct));
     }
 

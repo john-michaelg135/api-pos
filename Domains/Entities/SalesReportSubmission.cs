@@ -27,6 +27,9 @@ public class SalesReportSubmission
     public int? LocationId { get; set; }
     public string ScopeLabel { get; set; } = string.Empty;
 
+    /// <summary>Which report was signed: sales-summary (the original Sales Report), daily-sales, product-performance, ...</summary>
+    public string ReportType { get; set; } = "sales-summary";
+
     /// <summary>The fingerprint of the figures that were signed (see SalesReportFingerprint).</summary>
     public string Fingerprint { get; set; } = string.Empty;
     public int Transactions { get; set; }

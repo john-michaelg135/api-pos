@@ -1,6 +1,11 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Api.Contracts.Analytics;
 using Api.Middlewares;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace Applications.Services;
 
@@ -59,7 +64,7 @@ public partial class AnalyticsService
         report.Scope.DateBasis = "Sales on the business day they were completed (12:00 AM to 11:59 PM, Philippine time); returns on the day their refund was approved.";
         if (report.Drawer != null)
             report.Scope.Limitations.Add("Close notes aren't recorded with a drawer count yet, so none are shown.");
-        return report;
+        return Seal(report, report.Scope, branch);
     }
 
     // ────────────────────────────────────────────────────
@@ -118,7 +123,7 @@ public partial class AnalyticsService
         report.HighMargin = withMargin.OrderByDescending(r => r.GrossMarginPercent).Take(10).ToList();
         report.LowMargin = withMargin.OrderBy(r => r.GrossMarginPercent).Take(10).ToList();
         report.Totals = ProductTotals(rows);
-        return report;
+        return Seal(report, report.Scope, filter.LocationId);
     }
 
     private static ProductPerformanceRowDto ProductRow(
@@ -277,7 +282,7 @@ public partial class AnalyticsService
         report.Scope.Limitations.Add("Historical closing stock and stockout duration aren't shown: the POS keeps the live balance, and its movement history doesn't cover every past correction well enough to rebuild an earlier balance.");
         report.Scope.Limitations.Add("Loss values are at selling price (the same basis as the Sales Summary's system losses), not at cost. " + NoCostRecorded);
         report.Totals = InventoryTotals(report.Rows, report.LossesByReason);
-        return report;
+        return Seal(report, report.Scope, filter.LocationId);
     }
 
     private static InventoryTotalsDto InventoryTotals(List<InventoryRowDto> rows, List<SalesReportLossLineDto> losses) => new()
@@ -336,7 +341,7 @@ public partial class AnalyticsService
         report.Scope.Limitations.Add("Hours worked come from drawer shifts the employee both opened and counted; other employees' hours aren't recorded, so they show as unavailable.");
         report.Scope.Limitations.Add("Upsells aren't recorded by the POS, so they show as unavailable and aren't ranked.");
         report.Scope.Limitations.Add("A refund's approver appears in Discounts, Voids & Refunds, not here: approving a refund earns no credit for the sale.");
-        return report;
+        return Seal(report, report.Scope, filter.LocationId);
     }
 
     private async Task<(List<EmployeePerformanceRowDto> Rows, UnattributedSalesDto Unattributed)> EmployeeRowsAsync(
@@ -456,6 +461,8 @@ public partial class AnalyticsService
             Scope = await ScopeAsync(ReportAccess.Exceptions, "Discounts, Voids & Refunds", filter.DateFrom, filter.DateTo, filter.LocationId),
             // Each approved request once, on its approval date: the Sales Summary's returns.
             ApprovedReturns = events.Where(e => e.EventType == "Refund" && e.Status == "Approved").Sum(e => e.Amount),
+            EventType = string.IsNullOrWhiteSpace(eventType) ? null : eventType.Trim(),
+            Status = string.IsNullOrWhiteSpace(status) ? null : status.Trim(),
         };
         report.Scope.DateBasis = "Discounts by sale date; voids, cancellations and refunds by the date they were decided; requests still pending by the date they were filed.";
         report.Scope.Limitations.Add("Price overrides and comps aren't recorded by the POS, so they aren't listed.");
@@ -466,7 +473,7 @@ public partial class AnalyticsService
             .ToList();
         report.Events = filtered.OrderByDescending(e => e.OccurredAt).ThenBy(e => e.Key).ToList();
         report.Summary = ExceptionSummary(filtered);
-        return report;
+        return Seal(report, report.Scope, filter.LocationId);
     }
 
     private static readonly string[] ExceptionTypes = ["Discount", "Void", "Cancellation", "Refund"];
@@ -715,6 +722,9 @@ public partial class AnalyticsService
 
     public async Task<RetailOverviewReportDto> GetRetailOverviewAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken = default)
     {
+        // Turned off for now (slow to build): refused before any figure is read.
+        if (!_settings.RetailOverviewEnabled)
+            throw new ReportAccessException(503, "The Retail Overview is turned off for now. Open the other reports instead.");
         var viewer = Authorize(ReportAccess.Overview, filter.LocationId);
         var scope = new AnalyticsFilterDto { DateFrom = filter.DateFrom, DateTo = filter.DateTo, LocationId = filter.LocationId };
 
@@ -833,7 +843,7 @@ public partial class AnalyticsService
                 LocationId = r.LocationId,
             }));
         report.Actions = actions;
-        return report;
+        return Seal(report, report.Scope, filter.LocationId);
     }
 
     // ────────────────────────────────────────────────────
@@ -845,7 +855,10 @@ public partial class AnalyticsService
         var viewer = Authorize(ReportAccess.SalesSummary, locationId);
         var options = new ReportFilterOptionsDto
         {
-            Reports = ReportAccess.All.Where(viewer.MayOpen).ToList(),
+            Reports = ReportAccess.All
+                .Where(viewer.MayOpen)
+                .Where(r => r != ReportAccess.Overview || _settings.RetailOverviewEnabled)
+                .ToList(),
             Categories = (await _db.Products.AsNoTracking()
                     .Select(p => p.ProductCategory)
                     .Distinct()
@@ -880,6 +893,26 @@ public partial class AnalyticsService
     // ────────────────────────────────────────────────────
     // Shared pieces
     // ────────────────────────────────────────────────────
+
+    // A report's fingerprint: every figure and its scope, but not when it was read (GeneratedAt, SnapshotAt)
+    // or how long a refund request has waited, so two loads of the same figures agree.
+    private T Seal<T>(T report, ReportScopeDto scope, int? locationId)
+    {
+        scope.Fingerprint = string.Empty;
+        var node = JsonSerializer.SerializeToNode(report, FingerprintJson)!.AsObject();
+        if (node["Scope"] is JsonObject s)
+        {
+            s.Remove("GeneratedAt");
+            s.Remove("SnapshotAt");
+            s.Remove("Fingerprint");
+            s["Locations"] = JsonSerializer.SerializeToNode(AllowedLocations(locationId)?.Distinct().OrderBy(id => id).ToArray());
+        }
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(node.ToJsonString(FingerprintJson)));
+        scope.Fingerprint = Convert.ToHexStringLower(hash.AsSpan(0, 16));
+        return report;
+    }
+
+    private static readonly JsonSerializerOptions FingerprintJson = new() { WriteIndented = false };
 
     // Drawer shifts for business days in [first, last], reconciled by the Money Audit's rules.
     private async Task<DrawerSectionDto> DrawerAsync(int? locationId, DateOnly first, DateOnly last, CancellationToken cancellationToken)
@@ -1043,7 +1076,17 @@ public partial class AnalyticsService
     }
 }
 
-/// <summary>A report request the viewer may not make (401/403) or that is incomplete (400).</summary>
+/// <summary>Report switches from configuration (Reports section).</summary>
+public sealed record ReportSettings(bool RetailOverviewEnabled)
+{
+    /// <summary>The Retail Overview is off unless Reports:RetailOverviewEnabled is true.</summary>
+    public static readonly ReportSettings Default = new(RetailOverviewEnabled: false);
+
+    public static ReportSettings From(IConfiguration configuration) =>
+        new(RetailOverviewEnabled: string.Equals(configuration["Reports:RetailOverviewEnabled"], "true", StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>A report request the viewer may not make (401/403), that is incomplete (400) or turned off (503).</summary>
 public sealed class ReportAccessException(int statusCode, string message) : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
