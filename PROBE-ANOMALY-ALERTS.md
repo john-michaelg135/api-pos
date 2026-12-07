@@ -73,7 +73,8 @@ is `Cache-Control: private, no-store`.
 An alert at a branch the viewer can't see answers **404 `Alert not found.`**, the same as an ID that doesn't exist.
 
 The Copilot reads the same table: the New count and the five newest New alerts. If the table can't be read, it says
-nothing about alerts rather than "none".
+nothing about alerts rather than "none". An order a person asks about is looked up by its order number in the same
+scope, whatever its status (issue #55); see PROBE-INSIGHTS.md.
 
 ## Training and deploying a model
 

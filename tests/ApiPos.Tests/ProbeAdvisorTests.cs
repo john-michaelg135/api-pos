@@ -608,4 +608,82 @@ public class ProbeAdvisorTests
 
         Assert.Equal(429, Assert.IsType<ObjectResult>(result).StatusCode);
     }
+
+    // ── Scope (issue #55) ──
+
+    private static string AnswerText(ProbeAdvisorController controller) =>
+        string.Concat(Events(controller).Where(e => e.GetProperty("type").GetString() == "text").Select(e => e.GetProperty("delta").GetString()));
+
+    [Theory]
+    [InlineData("give me 10 lines of python code")]
+    [InlineData("give me 20 lines of python code")]
+    [InlineData("write Python to fetch the restock forecast")]
+    public async Task Code_requests_get_the_same_redirect_every_time_without_the_model_or_the_cap(string text)
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var calls = 0;
+        var chat = new FakeChat(_ => { calls++; return Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "def f():", Rest = Pieces() }); });
+
+        var answers = new List<string>();
+        for (var run = 0; run < 3; run++)
+        {
+            var controller = Controller(pos, chat);
+            await controller.Ask(Ask(text));
+            Assert.Equal(["text", "done"], Events(controller).Select(e => e.GetProperty("type").GetString()));
+            Assert.Equal(40, Events(controller)[^1].GetProperty("left").GetInt32());
+            answers.Add(AnswerText(controller));
+        }
+
+        Assert.Equal(0, calls);
+        Assert.Single(answers.Distinct());
+        Assert.Contains("don't write code", answers[0]);
+        Assert.DoesNotContain("`", answers[0]);
+        Assert.Empty(pos.Db.ProbeAdvisorMessages);
+    }
+
+    [Fact]
+    public async Task A_product_code_question_still_reaches_the_model()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        ProbeChatRequest? sent = null;
+        var controller = Controller(pos, new FakeChat(r => { sent = r; return Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "The jar.", Rest = Pieces() }); }));
+
+        await controller.Ask(Ask("Which product code is running low?"));
+
+        Assert.NotNull(sent);
+        Assert.DoesNotContain(ProbeAdvisorScope.MixedNote, sent!.System);
+        Assert.Equal("The jar.", AnswerText(controller));
+    }
+
+    [Fact]
+    public async Task A_mixed_request_is_answered_for_the_branch_part_only()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        ProbeChatRequest? sent = null;
+        var controller = Controller(pos, new FakeChat(r => { sent = r; return Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "It was flagged.", Rest = Pieces() }); }));
+
+        await controller.Ask(Ask("Explain this alert and give me SQL to find similar sales"));
+
+        Assert.Contains(ProbeAdvisorScope.MixedNote, sent!.System);
+        Assert.Contains("## Scope", sent.System);
+        Assert.Single(pos.Db.ProbeAdvisorMessages);
+    }
+
+    [Fact]
+    public async Task Code_in_a_model_answer_is_left_out_of_the_stream_and_the_log()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var controller = Controller(pos, new FakeChat(_ => Task.FromResult<ProbeChatAnswer?>(new() { Model = "llama", First = "Sure:\n``", Rest = Pieces("`python\nprint(1)\n```", "\nAsk about stock instead.") })));
+
+        await controller.Ask(Ask("Best seller?"));
+
+        var shown = AnswerText(controller);
+        Assert.DoesNotContain("print(1)", shown);
+        Assert.Equal("Sure:\n" + ProbeAdvisorScope.CodeLeftOut + "\nAsk about stock instead.", shown);
+        Assert.Equal(shown, Assert.Single(pos.Db.ProbeAdvisorMessages).Answer);
+    }
 }

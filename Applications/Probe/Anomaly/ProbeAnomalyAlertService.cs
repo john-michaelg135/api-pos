@@ -177,8 +177,28 @@ public class ProbeAnomalyAlertService
     public async Task<ProbeAnomalyAlertDetailDto?> GetAsync(ProbeScope scope, string alertId, CancellationToken ct = default)
     {
         var alert = await InScope(_db.ProbeAnomalyAlerts.AsNoTracking(), scope).FirstOrDefaultAsync(a => a.AlertId == alertId, ct);
-        if (alert is null) return null;
+        return alert is null ? null : await DetailAsync(alert, scope, ct);
+    }
 
+    /// <summary>
+    /// For the Copilot (issue #55): the alerts raised on one order number, whatever their status, newest first, with their
+    /// stored evidence. Only alerts in the scope are read, so an order at another branch is answered exactly as one with
+    /// no alert. <paramref name="total"/> counts every match when more than <paramref name="take"/> do.
+    /// </summary>
+    public virtual async Task<(List<ProbeAnomalyAlertDetailDto> Alerts, int Total)> FindByOrderAsync(ProbeScope scope, string orderNumber, int take, CancellationToken ct = default)
+    {
+        var number = orderNumber.Trim().ToUpperInvariant();
+        var matches = InScope(_db.ProbeAnomalyAlerts.AsNoTracking(), scope).Where(a => a.OrderNumber == number);
+        var total = await matches.CountAsync(ct);
+        if (total == 0) return ([], 0);
+        var rows = await matches.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.DetectedAt).ThenBy(a => a.AlertId).Take(take).ToListAsync(ct);
+        var details = new List<ProbeAnomalyAlertDetailDto>(rows.Count);
+        foreach (var row in rows) details.Add(await DetailAsync(row, scope, ct));
+        return (details, total);
+    }
+
+    private async Task<ProbeAnomalyAlertDetailDto> DetailAsync(ProbeAnomalyAlert alert, ProbeScope scope, CancellationToken ct)
+    {
         ProbeAnomalyDetails? details = null;
         try
         {
@@ -227,7 +247,7 @@ public class ProbeAnomalyAlertService
     /// The deployed model's accuracy report. Training figures come from the artifact; review counts are the model's own
     /// alerts (model-outlier, raised while this artifact was in use) in the viewer's scope.
     /// </summary>
-    public async Task<ProbeModelReport> ModelReportAsync(ProbeScope scope, ProbeIsolationForest? model, string? problem, CancellationToken ct = default)
+    public virtual async Task<ProbeModelReport> ModelReportAsync(ProbeScope scope, ProbeIsolationForest? model, string? problem, CancellationToken ct = default)
     {
         if (model is null) return new ProbeModelReport { Deployed = false, Problem = problem ?? "No model artifact is deployed." };
 
