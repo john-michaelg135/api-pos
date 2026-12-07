@@ -7,15 +7,21 @@ using Api.Middlewares;
 
 namespace Applications.Services;
 
-public class AnalyticsService : IAnalyticsService
+/// <summary>Drawer totals per starting-cash entry, by the Money Audit's rules (see ShiftCashCalculator).</summary>
+public delegate Task<Dictionary<int, ShiftCashTotals>> ShiftTotalsLoader(
+    IReadOnlyCollection<int> entryIds, DateTime asOf, CancellationToken cancellationToken);
+
+public partial class AnalyticsService : IAnalyticsService
 {
     private readonly PosDbContext _db;
     private readonly IHttpContextAccessor _httpContextAccessor;
+    private readonly ShiftTotalsLoader _shiftTotals;
 
-    public AnalyticsService(PosDbContext db, IHttpContextAccessor httpContextAccessor)
+    public AnalyticsService(PosDbContext db, IHttpContextAccessor httpContextAccessor, ShiftTotalsLoader? shiftTotals = null)
     {
         _db = db;
         _httpContextAccessor = httpContextAccessor;
+        _shiftTotals = shiftTotals ?? ((ids, asOf, ct) => ShiftCashCalculator.CalculateAsync(db, ids, asOf, ct));
     }
 
     // ────────────────────────────────────────────────────
@@ -68,7 +74,11 @@ public class AnalyticsService : IAnalyticsService
         decimal OtherIncome = 0,
         string? OtherIncomeSource = null,
         // System losses only: where the loss came from (see LossSources).
-        string? LossSource = null)
+        string? LossSource = null,
+        // The product's category ("" for other income).
+        string Category = "",
+        // Who rang up the sale (Order.SubmittedBy); a return keeps the original sale's employee.
+        int? StaffId = null)
     {
         public bool IsLoss => LossKey != null;
         public bool IsOtherIncome => OtherIncome != 0;
@@ -111,7 +121,8 @@ public class AnalyticsService : IAnalyticsService
             GeneratedAt = DateTime.UtcNow,
         };
 
-        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo);
+        EnsureSummaryFilters(filter);
+        var facts = ApplyFilters(await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo), filter);
         report.Current = Totals(facts);
 
         if (filter.DateFrom.HasValue)
@@ -133,7 +144,7 @@ public class AnalyticsService : IAnalyticsService
                 var matchingNow = ManilaMidnight(ComparisonPeriod.Match(today, from, to)) + (now - ManilaMidnight(today));
                 if (matchingNow < report.PreviousTo) report.PreviousTo = matchingNow;
             }
-            var previousFacts = await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo);
+            var previousFacts = ApplyFilters(await LoadSalesFactsAsync(filter.LocationId, report.PreviousFrom, report.PreviousTo), filter);
             report.Previous = Totals(previousFacts);
             report.Previous.ReturnsOfEarlierSales = ReturnsOfEarlierSales(previousFacts, report.PreviousFrom.Value);
         }
@@ -252,6 +263,8 @@ public class AnalyticsService : IAnalyticsService
                 Sku = refund.Variation!.Sku,
                 refund.Variation.VariationName,
                 refund.Variation.Product.ProductName,
+                refund.Variation.Product.ProductCategory,
+                order.SubmittedBy,
             };
 
         if (from.HasValue) refundLines = refundLines.Where(r => r.At >= from.Value);
@@ -295,6 +308,7 @@ public class AnalyticsService : IAnalyticsService
                 a.Variation!.Sku,
                 a.Variation.VariationName,
                 a.Variation.Product.ProductName,
+                a.Variation.Product.ProductCategory,
                 a.Quantity,
                 a.UnitPrice,
                 a.LossReason,
@@ -315,7 +329,8 @@ public class AnalyticsService : IAnalyticsService
                 LossKey: $"loss-{loss.AdjustmentId}",
                 LossReason: loss.LossReason ?? "Other",
                 LocationId: loss.Location?.LocationId,
-                LossSource: LossSources.Recorded));
+                LossSource: LossSources.Recorded,
+                Category: loss.ProductCategory ?? string.Empty));
         }
 
         // Refunded goods that couldn't be resold: written off when the refund was approved,
@@ -336,6 +351,7 @@ public class AnalyticsService : IAnalyticsService
                 m.Variation!.Sku,
                 m.Variation.VariationName,
                 m.Variation.Product.ProductName,
+                m.Variation.Product.ProductCategory,
                 m.QuantityDelta,
                 m.Notes,
                 UnitPrice = _db.OrderItems
@@ -356,7 +372,8 @@ public class AnalyticsService : IAnalyticsService
                 LossKey: $"refund-loss-{loss.StockMovementId}",
                 LossReason: RefundLossReason(loss.Notes),
                 LocationId: loss.Location?.LocationId,
-                LossSource: LossSources.Refunded));
+                LossSource: LossSources.Refunded,
+                Category: loss.ProductCategory ?? string.Empty));
         }
 
         // Units reported damaged when a delivery was received: they never went into stock.
@@ -386,7 +403,7 @@ public class AnalyticsService : IAnalyticsService
             var locationIds = damaged.Select(d => d.LocationId!.Value).Distinct().ToList();
             var variations = await _db.ProductVariations.AsNoTracking()
                 .Where(v => variationIds.Contains(v.VariationId))
-                .Select(v => new { v.VariationId, v.Sku, v.VariationName, v.Product.ProductName })
+                .Select(v => new { v.VariationId, v.Sku, v.VariationName, v.Product.ProductName, v.Product.ProductCategory })
                 .ToDictionaryAsync(v => v.VariationId);
             var prices = await _db.ProductPrices.AsNoTracking()
                 .Where(p => variationIds.Contains(p.VariationId) && p.Price > 0)
@@ -419,7 +436,8 @@ public class AnalyticsService : IAnalyticsService
                     LossKey: $"delivery-{d.Item.Id}",
                     LossReason: $"Delivery {d.Item.TransferId}",
                     LocationId: d.LocationId,
-                    LossSource: LossSources.Delivery));
+                    LossSource: LossSources.Delivery,
+                    Category: v?.ProductCategory ?? string.Empty));
             }
         }
 
@@ -444,7 +462,8 @@ public class AnalyticsService : IAnalyticsService
                     null, null, 0, 0, 0, 0, 0,
                     LocationId: order.LocationId,
                     OtherIncome: kept,
-                    OtherIncomeSource: OtherIncomeSources.KeptChange));
+                    OtherIncomeSource: OtherIncomeSources.KeptChange,
+                    StaffId: order.SubmittedBy));
 
             // Older Senior/PWD sales (before issue #17) stored the discounted price on every unit;
             // newer ones keep the shelf price and save the one-unit reduction, which is added back for gross.
@@ -463,7 +482,9 @@ public class AnalyticsService : IAnalyticsService
                     item.ProductVariation?.Product?.ProductName ?? "Unknown",
                     item.ProductVariation?.VariationName ?? "Unknown",
                     order.OrderId, null, item.Quantity, 0, gross, gross - item.Subtotal, 0,
-                    LocationId: order.LocationId));
+                    LocationId: order.LocationId,
+                    Category: item.ProductVariation?.Product?.ProductCategory ?? string.Empty,
+                    StaffId: order.SubmittedBy));
             }
         }
 
@@ -479,7 +500,9 @@ public class AnalyticsService : IAnalyticsService
                     item.ProductVariation?.VariationName ?? "Unknown",
                     null, $"order-{order.OrderId}", 0, item.Quantity, 0, 0, item.Subtotal,
                     LocationId: order.LocationId,
-                    SaleAt: refundedSaleTimes.GetValueOrDefault(order.OrderId, order.CreatedAt)));
+                    SaleAt: refundedSaleTimes.GetValueOrDefault(order.OrderId, order.CreatedAt),
+                    Category: item.ProductVariation?.Product?.ProductCategory ?? string.Empty,
+                    StaffId: order.SubmittedBy));
             }
         }
 
@@ -493,7 +516,9 @@ public class AnalyticsService : IAnalyticsService
                 null, $"refund-{refund.OrderId}-{refund.CreatedAt.Ticks}", 0, refund.QuantityToReturn, 0, 0,
                 refund.RefundAmount,
                 LocationId: refund.Location?.LocationId,
-                SaleAt: refund.SaleAt));
+                SaleAt: refund.SaleAt,
+                Category: refund.ProductCategory ?? string.Empty,
+                StaffId: refund.SubmittedBy));
         }
 
         return facts;
@@ -614,6 +639,10 @@ public class AnalyticsService : IAnalyticsService
         totals.AverageTransaction = totals.Transactions > 0
             ? Math.Round((totals.GrossSales - totals.Discounts) / totals.Transactions, 2)
             : 0;
+        // Unavailable (null), not zero, when there is no transaction to divide by.
+        totals.AverageUnitsPerTransaction = totals.Transactions > 0
+            ? Math.Round((decimal)totals.UnitsSold / totals.Transactions, 2)
+            : null;
         totals.SystemLosses = facts.Sum(f => f.LossValue);
         totals.UnitsLost = facts.Sum(f => f.UnitsLost);
         totals.LossCount = facts.Where(f => f.IsLoss).Select(f => f.LossKey).Distinct().Count();

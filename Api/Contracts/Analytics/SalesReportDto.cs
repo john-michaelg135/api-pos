@@ -70,6 +70,8 @@ public class SalesReportTotalsDto
     public int RefundCount { get; set; }
     /// <summary>Average sale value: gross sales less discounts, over transactions. Excludes other income and later returns.</summary>
     public decimal AverageTransaction { get; set; }
+    /// <summary>Units sold over transactions; null (unavailable) when there were no transactions.</summary>
+    public decimal? AverageUnitsPerTransaction { get; set; }
 
     /// <summary>
     /// Stock losses at selling price: written off by a manager, refunded as unsellable, or damaged
