@@ -166,6 +166,15 @@ private readonly IAuditLogService _auditLogService;
         return response;
     }
 
+    // The SKU column, or for variations made before it, the first segment of the name ("SKU|Pouch|250g").
+    private static string? VariationSku(ProductVariation? variation)
+    {
+        if (variation is null) return null;
+        if (!string.IsNullOrWhiteSpace(variation.Sku)) return variation.Sku.Trim();
+        var parts = variation.VariationName.Split('|');
+        return parts.Length > 1 && parts[0].Trim().Length > 0 ? parts[0].Trim() : null;
+    }
+
     private static string? DeliveryHistoryNotes(StockReceiving receipt)
     {
         if (receipt.TransferId is null || receipt.Notes is null) return receipt.Notes;
@@ -226,6 +235,7 @@ private readonly IAuditLogService _auditLogService;
             StockId = s.StockId,
             VariationId = s.VariationId,
             VariationName = s.Variation?.VariationName ?? string.Empty,
+            Sku = VariationSku(s.Variation),
             ProductName = s.Variation?.Product?.ProductName ?? string.Empty,
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
@@ -262,6 +272,7 @@ private readonly IAuditLogService _auditLogService;
             StockId = s.StockId,
             VariationId = s.VariationId,
             VariationName = s.Variation?.VariationName ?? string.Empty,
+            Sku = VariationSku(s.Variation),
             ProductName = s.Variation?.Product?.ProductName ?? string.Empty,
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
