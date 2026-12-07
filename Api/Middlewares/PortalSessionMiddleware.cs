@@ -62,22 +62,35 @@ public sealed class PortalSessionMiddleware
         GeneralManagerRole,
     };
 
+    /// <summary>How long a Portal answer is reused (issue #68). Same as web-pos page loads; capped so a revoked grant can't linger.</summary>
+    public const string CacheSecondsSetting = "PORTAL_VALIDATION_CACHE_SECONDS";
+    private const int DefaultCacheSeconds = 30;
+    private const int MaxCacheSeconds = 60;
+
     private readonly RequestDelegate _next;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
     private readonly ILogger<PortalSessionMiddleware> _logger;
+    private readonly PortalAnswerCache<PortalAnswer> _answers;
 
     public PortalSessionMiddleware(
         RequestDelegate next,
         IHttpClientFactory httpClientFactory,
         IConfiguration configuration,
-        ILogger<PortalSessionMiddleware> logger)
+        ILogger<PortalSessionMiddleware> logger,
+        TimeProvider? clock = null)
     {
         _next = next;
         _httpClientFactory = httpClientFactory;
         _configuration = configuration;
         _logger = logger;
+        _answers = new PortalAnswerCache<PortalAnswer>(TimeSpan.FromSeconds(CacheSeconds(configuration)), clock);
     }
+
+    public static int CacheSeconds(IConfiguration configuration) =>
+        int.TryParse(configuration[CacheSecondsSetting], out var seconds)
+            ? Math.Clamp(seconds, 0, MaxCacheSeconds)
+            : DefaultCacheSeconds;
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -158,87 +171,71 @@ public sealed class PortalSessionMiddleware
         PortalValidationResponse? validation = null;
         var validatedModule = string.Empty;
         var grantedModules = new List<string>();
+
+        // Every Module is asked at once (or answered from the short-lived cache), then the answers are read in
+        // the listed order exactly as the old one-by-one loop did, so the Module and Role chosen are the same.
+        var portalStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        (PortalAnswer Answer, bool FromCache)[] answers;
         try
         {
             var client = _httpClientFactory.CreateClient("EnterprisePortal");
-            foreach (var module in modulesToValidate)
-            {
-                using var request = new HttpRequestMessage(
-                    HttpMethod.Post,
-                    $"{portalUrl}/api/integrations/validate")
-                {
-                    Content = JsonContent.Create(new { handle, module }),
-                };
-                var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{systemName}:{secret}"));
-                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
-
-                using var response = await client.SendAsync(request, context.RequestAborted);
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden && anyOfModules)
-                {
-                    continue;
-                }
-
-                if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-                {
-                    var error = await response.Content.ReadFromJsonAsync<PortalError>(
-                        cancellationToken: context.RequestAborted);
-                    if (string.Equals(error?.Code, "invalid_handle", StringComparison.Ordinal))
-                    {
-                        await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "Your POS session is invalid or expired.");
-                        return;
-                    }
-
-                    _logger.LogError("Enterprise Portal rejected the configured POS client credentials.");
-                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "POS integration authentication is misconfigured.");
-                    return;
-                }
-
-                if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
-                {
-                    await WriteErrorAsync(context, StatusCodes.Status403Forbidden, $"You do not have access to {module}.");
-                    return;
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    _logger.LogWarning("Enterprise Portal validation returned HTTP {StatusCode}.", (int)response.StatusCode);
-                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Enterprise Portal validation is temporarily unavailable.");
-                    return;
-                }
-
-                var moduleValidation = await response.Content.ReadFromJsonAsync<PortalValidationResponse>(
-                    cancellationToken: context.RequestAborted);
-                if (!isNotificationsRequest)
-                {
-                    validation = moduleValidation;
-                    validatedModule = module;
-                    break;
-                }
-
-                // Bell: keep every Module the Portal confirms for this session (and this role may use).
-                if (!IsValid(moduleValidation, systemName, module))
-                {
-                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Enterprise Portal returned an invalid validation response.");
-                    return;
-                }
-                if (!RoleMayUseModule(moduleValidation!.Staff!.Role!, module)) continue;
-                grantedModules.Add(module);
-                if (validation is null)
-                {
-                    validation = moduleValidation;
-                    validatedModule = module;
-                }
-            }
+            answers = await Task.WhenAll(modulesToValidate.Select(module => _answers.GetAsync(
+                handle,
+                module,
+                () => AskPortalAsync(client, portalUrl, systemName, secret, handle, module),
+                answer => answer.Decision is PortalDecision.Allowed or PortalDecision.Denied,
+                context.RequestAborted)));
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception exception)
+        RequestTimings.For(context)?.RecordPortal(
+            System.Diagnostics.Stopwatch.GetElapsedTime(portalStarted),
+            answers.All(a => a.FromCache));
+
+        for (var i = 0; i < modulesToValidate.Length; i++)
         {
-            _logger.LogWarning("Enterprise Portal validation failed with {ExceptionType}.", exception.GetType().Name);
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Enterprise Portal validation is temporarily unavailable.");
-            return;
+            var module = modulesToValidate[i];
+            var answer = answers[i].Answer;
+
+            switch (answer.Decision)
+            {
+                case PortalDecision.Denied when anyOfModules:
+                    continue;
+                case PortalDecision.Denied:
+                    await WriteErrorAsync(context, StatusCodes.Status403Forbidden, $"You do not have access to {module}.");
+                    return;
+                case PortalDecision.InvalidHandle:
+                    await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "Your POS session is invalid or expired.");
+                    return;
+                case PortalDecision.Misconfigured:
+                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "POS integration authentication is misconfigured.");
+                    return;
+                case PortalDecision.Unavailable:
+                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Enterprise Portal validation is temporarily unavailable.");
+                    return;
+                case PortalDecision.Malformed:
+                    await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Enterprise Portal returned an invalid validation response.");
+                    return;
+            }
+
+            var moduleValidation = answer.Validation!;
+            if (!isNotificationsRequest)
+            {
+                validation = moduleValidation;
+                validatedModule = module;
+                break;
+            }
+
+            // Bell: keep every Module the Portal confirms for this session (and this role may use).
+            if (!RoleMayUseModule(moduleValidation.Staff!.Role!, module)) continue;
+            grantedModules.Add(module);
+            if (validation is null)
+            {
+                validation = moduleValidation;
+                validatedModule = module;
+            }
         }
 
         if (validation is null)
@@ -297,6 +294,61 @@ public sealed class PortalSessionMiddleware
         };
 
         await _next(context);
+    }
+
+    /// <summary>
+    /// One Portal question: may this session use this Module right now? Never throws, and runs without the
+    /// caller's cancellation because other requests may share it (the Portal client's own 5 s timeout bounds it).
+    /// </summary>
+    private async Task<PortalAnswer> AskPortalAsync(
+        HttpClient client, string portalUrl, string systemName, string secret, string handle, string module)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{portalUrl}/api/integrations/validate")
+            {
+                Content = JsonContent.Create(new { handle, module }),
+            };
+            var credentials = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{systemName}:{secret}"));
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+
+            using var response = await client.SendAsync(request, CancellationToken.None);
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                return PortalAnswer.Of(PortalDecision.Denied);
+
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                var error = await response.Content.ReadFromJsonAsync<PortalError>();
+                if (string.Equals(error?.Code, "invalid_handle", StringComparison.Ordinal))
+                    return PortalAnswer.Of(PortalDecision.InvalidHandle);
+
+                _logger.LogError("Enterprise Portal rejected the configured POS client credentials.");
+                return PortalAnswer.Of(PortalDecision.Misconfigured);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Enterprise Portal validation returned HTTP {StatusCode}.", (int)response.StatusCode);
+                return PortalAnswer.Of(PortalDecision.Unavailable);
+            }
+
+            var validation = await response.Content.ReadFromJsonAsync<PortalValidationResponse>();
+            return IsValid(validation, systemName, module)
+                ? new PortalAnswer(PortalDecision.Allowed, validation)
+                : PortalAnswer.Of(PortalDecision.Malformed);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning("Enterprise Portal validation failed with {ExceptionType}.", exception.GetType().Name);
+            return PortalAnswer.Of(PortalDecision.Unavailable);
+        }
+    }
+
+    private enum PortalDecision { Allowed, Denied, InvalidHandle, Misconfigured, Unavailable, Malformed }
+
+    private sealed record PortalAnswer(PortalDecision Decision, PortalValidationResponse? Validation)
+    {
+        public static PortalAnswer Of(PortalDecision decision) => new(decision, null);
     }
 
     private static bool IsValid(PortalValidationResponse? validation, string systemName, string module) =>
