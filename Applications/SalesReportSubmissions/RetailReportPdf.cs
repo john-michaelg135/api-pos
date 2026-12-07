@@ -237,6 +237,18 @@ public static class RetailReportPdf
     private static string Avg(SalesReportTotalsDto t) => t.Transactions > 0 ? P(t.AverageTransaction) : "Unavailable";
     private static string Time(DateTime? utc) => utc is { } v ? SalesReportPdf.ManilaTime(v) : "—";
 
+    /// <summary>
+    /// "Product · SKU · Packaging · Size". Variation names are stored as "SKU|Packaging|Size", so the
+    /// SKU is written once, not again from the variation name.
+    /// </summary>
+    private static string Product(string productName, string? variationName, string? sku)
+    {
+        var code = sku?.Trim();
+        var parts = (variationName ?? string.Empty).Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(p => p != code);
+        return string.Join(" · ", new[] { productName, code }.Concat(parts).Where(p => !string.IsNullOrWhiteSpace(p)));
+    }
+
     private static bool[] R(int columns, params int[] left) =>
         Enumerable.Range(0, columns).Select(i => i > 0 && !left.Contains(i)).ToArray();
 
@@ -307,7 +319,7 @@ public static class RetailReportPdf
             Lines("Sales by category", "Category", d.ByCategory, t),
             Lines("Tender", "Payment method", d.ByTender, t),
             new("Top five products", "Best sellers by units", ["Product", "Units sold", "Net sales"], R(3),
-                d.TopProducts.Select(p => new[] { $"{p.ProductName} {p.VariationName} {p.Sku}".Trim(), C(p.UnitsSold), P(p.NetSales) }).ToList(),
+                d.TopProducts.Select(p => new[] { Product(p.ProductName, p.VariationName, p.Sku), C(p.UnitsSold), P(p.NetSales) }).ToList(),
                 Empty: "No products were sold on this business day."),
         };
         if (d.Drawer != null) tables.Add(Drawer(d.Drawer));
@@ -324,20 +336,20 @@ public static class RetailReportPdf
     {
         string[] Row(ProductPerformanceRowDto r) =>
         [
-            $"{r.ProductName} {r.VariationName} {r.Sku}".Trim() + (r.StockedNoSales ? " (no sales)" : string.Empty),
-            r.Category, C(r.UnitsSold), C(r.UnitsReturned), P(r.NetSales), P(r.Cogs), P(r.GrossProfit), Pct(r.GrossMarginPercent),
-            r.OnHand is { } o ? C(o) : "—",
+            Product(r.ProductName, r.VariationName, r.Sku) + (r.StockedNoSales ? " (no sales)" : string.Empty),
+            r.Category, C(r.UnitsSold), C(r.UnitsReturned), P(r.NetSales), r.OnHand is { } o ? C(o) : "—",
         ];
-        string[] headers = ["Product", "Category", "Sold", "Returned", "Net sales", "COGS", "Gross profit", "Margin", "On hand"];
-        var right = R(9, 1);
+        // The POS records no product cost, so the report has no COGS, gross profit or margin.
+        string[] headers = ["Product", "Category", "Sold", "Returned", "Net sales", "On hand"];
+        var right = R(6, 1);
         var t = d.Totals;
         return new("Product Performance", Details(d.Scope, preparedBy),
-            [("Net sales", P(t.NetSales)), ("Units sold", C(t.UnitsSold)), ("Gross margin", Pct(t.GrossMarginPercent)), ("Stocked, no sales", C(t.StockedNoSales))],
+            [("Net sales", P(t.NetSales)), ("Units sold", C(t.UnitsSold)), ("Units returned", C(t.UnitsReturned)), ("Stocked, no sales", C(t.StockedNoSales))],
             [
                 new("Top sellers", "By units sold", headers, right, d.TopSellers.Select(Row).ToList(), Empty: "Nothing sold in this period."),
                 new("Slow movers", "Stocked products with the fewest units sold", headers, right, d.SlowMovers.Select(Row).ToList(), Empty: "No stocked products in this scope."),
                 new("All products", "Best net sales first", headers, right, d.Rows.Select(Row).ToList(),
-                    ["Total", string.Empty, C(t.UnitsSold), C(t.UnitsReturned), P(t.NetSales), P(t.Cogs), P(t.GrossProfit), Pct(t.GrossMarginPercent), string.Empty]),
+                    ["Total", string.Empty, C(t.UnitsSold), C(t.UnitsReturned), P(t.NetSales), string.Empty]),
             ],
             Notes(d.Scope), Landscape: true);
     }
@@ -357,7 +369,7 @@ public static class RetailReportPdf
                     R(11, 1, 3),
                     d.Rows.Select(r => new[]
                     {
-                        r.Branch, $"{r.ProductName} {r.VariationName} {r.Sku}".Trim(), C(r.OnHand), r.StockStatus, C(r.UnitsSold),
+                        r.Branch, Product(r.ProductName, r.VariationName, r.Sku), C(r.OnHand), r.StockStatus, C(r.UnitsSold),
                         C(r.TransfersIn), C(r.DeliveriesIn), C(r.ReturnsToStock), C(r.Adjustments), C(r.UnitsLost), r.LossValue != 0 ? P(r.LossValue) : "—",
                     }).ToList(),
                     ["Total", string.Empty, C(t.OnHand), string.Empty, C(t.UnitsSold), C(t.TransfersIn), C(t.DeliveriesIn), C(t.ReturnsToStock), string.Empty, C(t.UnitsLost), P(t.LossValue)],

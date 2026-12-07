@@ -22,9 +22,8 @@ public partial class AnalyticsService
     private const string NotRecorded = "Not recorded";
     private const string Uncategorized = "Uncategorized";
 
-    private const string NoCostRecorded =
-        "Cost of goods sold, gross profit and gross margin are unavailable: the POS records selling prices but no " +
-        "product cost (products sync from SCM without a unit cost). Capturing the unit cost on each delivery is a follow-up.";
+    // The POS records selling prices but no product cost (products sync from SCM without a unit cost),
+    // so COGS, gross profit and margin stay null and Product Performance doesn't show them.
 
     // ────────────────────────────────────────────────────
     // Daily Sales: close one branch for one business day.
@@ -81,7 +80,6 @@ public partial class AnalyticsService
         };
         report.Scope.DateBasis = "Units and sales when the sale was completed; returns when the refund was approved. On hand is the live balance.";
         report.Scope.SnapshotAt = DateTime.UtcNow;
-        report.Scope.Limitations.Add(NoCostRecorded);
 
         var onHand = await StockOnHandAsync(filter.LocationId, cancellationToken);
         var sold = ProductFacts(facts.Where(f => !f.IsLoss))
@@ -144,7 +142,7 @@ public partial class AnalyticsService
             Discounts = discounts,
             Returns = returns,
             NetSales = net,
-            // No historical cost is recorded for any product yet (see NoCostRecorded).
+            // No product cost is recorded, so there is no COGS.
             Cogs = null,
             GrossProfit = null,
             GrossMarginPercent = null,
@@ -280,7 +278,7 @@ public partial class AnalyticsService
         report.Scope.SnapshotAt = snapshotAt;
         report.Scope.DateBasis = "On hand is the live balance at the snapshot time; sold, received, returned and lost units are for the period.";
         report.Scope.Limitations.Add("Historical closing stock and stockout duration aren't shown: the POS keeps the live balance, and its movement history doesn't cover every past correction well enough to rebuild an earlier balance.");
-        report.Scope.Limitations.Add("Loss values are at selling price (the same basis as the Sales Summary's system losses), not at cost. " + NoCostRecorded);
+        report.Scope.Limitations.Add("Loss values are at selling price (the same basis as the Sales Summary's system losses): the POS records no product cost.");
         report.Totals = InventoryTotals(report.Rows, report.LossesByReason);
         return Seal(report, report.Scope, filter.LocationId);
     }
