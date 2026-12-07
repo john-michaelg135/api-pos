@@ -191,6 +191,38 @@ public class ProbeController : ControllerBase
 }
 
 /// <summary>
+/// The model check for the weekly retraining workflow (issue #53, .github/workflows/probe-model-training.yml):
+/// the same report as GET api-pos/probe/anomaly-model, for every branch, with
+/// <c>Authorization: Bearer $PROBE_CRON_SECRET</c>. A workflow has no Portal session, so it is outside it, like the
+/// morning run. Counts only: no order, alert or person is in the answer.
+/// </summary>
+[ApiController]
+[Route("api-pos/probe/model-check")]
+public class ProbeModelCheckController : ControllerBase
+{
+    private readonly ProbeAnomalyAlertService _alerts;
+    private readonly ProbeAnomalyModelStore _models;
+    private readonly ProbeOptions _options;
+
+    public ProbeModelCheckController(ProbeAnomalyAlertService alerts, ProbeAnomalyModelStore models, ProbeOptions options)
+    {
+        _alerts = alerts;
+        _models = models;
+        _options = options;
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> Get()
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!ProbeRunController.Authorised(Request.Headers.Authorization.ToString(), _options.CronSecret)) return Unauthorized();
+        var model = _models.Current();
+        var everyBranch = new ProbeScope(null, "All branches", []);
+        return Ok(await _alerts.ModelReportAsync(everyBranch, model, _models.Problem, HttpContext.RequestAborted));
+    }
+}
+
+/// <summary>
 /// The Probe morning run, called at 6:00 am Philippine time by .github/workflows/probe-insights.yml with
 /// <c>Authorization: Bearer $PROBE_CRON_SECRET</c>. A scheduler, not a browser, so it is outside the Portal session.
 /// The only caller that makes Probe insights ask a model.

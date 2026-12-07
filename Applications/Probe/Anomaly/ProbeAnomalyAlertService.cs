@@ -83,6 +83,20 @@ public sealed class ProbeModelReport
     public List<ProbeModelChannel> Channels { get; init; } = [];
     public ProbeModelMetrics? Metrics { get; init; }
     public ProbeModelReviews Reviews { get; init; } = new(0, 0, 0);
+    /// <summary>Whether the scanner has put this model to work yet (issue #53): a new model replays history first.</summary>
+    public ProbeModelScan Scan { get; init; } = new();
+}
+
+/// <summary>
+/// The scanner's progress with the loaded model. <see cref="ScannedWithArtifactId"/> is the model the latest scan used;
+/// <see cref="HistoryReplayed"/> is true once the history replay with this model finished, so its alerts are complete.
+/// </summary>
+public sealed class ProbeModelScan
+{
+    public DateTime? LastSuccessAt { get; init; }
+    public bool Failing { get; init; }
+    public string? ScannedWithArtifactId { get; init; }
+    public bool HistoryReplayed { get; init; }
 }
 
 /// <summary>A short list of the newest alerts still marked New, for the Copilot's "right now".</summary>
@@ -224,6 +238,7 @@ public class ProbeAnomalyAlertService
             .Select(g => new { Status = g.Key, Count = g.Count() })
             .ToListAsync(ct);
         int Count(string status) => byStatus.FirstOrDefault(x => x.Status == status)?.Count ?? 0;
+        var state = await _db.ProbeAnomalyScanStates.AsNoTracking().FirstOrDefaultAsync(s => s.Id == ProbeAnomalyScanner.StateId, ct);
 
         return new ProbeModelReport
         {
@@ -239,6 +254,14 @@ public class ProbeAnomalyAlertService
                 .ToList(),
             Metrics = model.Metrics,
             Reviews = new ProbeModelReviews(Count("New"), Count("Reviewed"), Count("Dismissed")),
+            Scan = new ProbeModelScan
+            {
+                LastSuccessAt = state?.LastSuccessAt,
+                Failing = state is { ConsecutiveFailures: > 0 },
+                ScannedWithArtifactId = state?.ModelArtifactId,
+                HistoryReplayed = state?.HistoryScannedAt is not null
+                    && string.Equals(state.HistoryModelArtifactId, artifactId, StringComparison.Ordinal),
+            },
         };
     }
 

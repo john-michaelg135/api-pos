@@ -19,6 +19,7 @@ public sealed class PortalSessionMiddleware
     // the person is. The morning run is called by a scheduler with its own secret, outside the session.
     private const string ProbePath = "/api-pos/probe";
     private const string ProbeRunPath = "/api-pos/probe/insights/run";
+    private const string ProbeModelCheckPath = "/api-pos/probe/model-check";
     private static readonly HashSet<string> ProbeRoles = new(StringComparer.Ordinal)
     {
         "Manager",
@@ -330,8 +331,8 @@ public sealed class PortalSessionMiddleware
 
         if (path.StartsWithSegments(DashboardPath, StringComparison.OrdinalIgnoreCase))
             return DashboardModule;
-        if (path.Equals(ProbeRunPath, StringComparison.OrdinalIgnoreCase))
-            return null; // the scheduler's own secret; see ProbeRunController
+        if (path.Equals(ProbeRunPath, StringComparison.OrdinalIgnoreCase) || path.Equals(ProbeModelCheckPath, StringComparison.OrdinalIgnoreCase))
+            return null; // the scheduler's own secret; see ProbeRunController and ProbeModelCheckController
         if (path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase))
             return SalesReportsModule; // validated against any POS Module; see InvokeAsync
         if (path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase))
