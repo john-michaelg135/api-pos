@@ -375,6 +375,54 @@ public class StartingCashController : ControllerBase
         return Ok(Map(closedEntry, nonCashSales: totals.NonCashSales, keptChange: totals.KeptChange));
     }
 
+    /// <summary>Shown for a sale with no recorded operator (rung up before staff numbers were kept).</summary>
+    public const string UnknownEmployee = "Unknown employee";
+
+    // GET api-pos/starting-cash/{id}/sales   (manager only)
+    // Every payment the shift counts, with who rang up each sale. The opener and closer stay on the shift.
+    [HttpGet("{id:int}/sales")]
+    public async Task<IActionResult> GetSales(int id, CancellationToken cancellationToken)
+    {
+        if (RequireManager() is { } denied) return denied;
+
+        var entry = await _db.StartingCashEntries.AsNoTracking().Include(e => e.Location)
+            .FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
+        if (entry is null) return NotFound(new { message = "Shift not found." });
+
+        var user = HttpContext.GetCurrentUser();
+        if (user?.IsSuperUser != true && !(user?.LocationIds ?? []).Contains(entry.LocationId))
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = "You do not have access to this location." });
+
+        var sales = await ShiftCashCalculator.ListSalesAsync(_db, entry.Id, DateTime.UtcNow, cancellationToken);
+        return Ok(new
+        {
+            entry.Id,
+            entry.LocationId,
+            LocationName = entry.Location?.LocationName,
+            entry.BusinessDate,
+            OpenedBy = entry.CashierName,
+            ClosedBy = entry.AutoClosed ? "System (end of day)" : entry.EndShiftCashierName,
+            Receipts = sales.Select(s => s.OrderId).Distinct().Count(),
+            CashSales = sales.Where(s => s.IsCash).Sum(s => s.Amount),
+            NonCashSales = sales.Where(s => !s.IsCash).Sum(s => s.Amount),
+            Sales = sales.Select(s => new
+            {
+                s.OrderId,
+                s.OrderNumber,
+                s.PaidAt,
+                s.Amount,
+                s.PaymentMethod,
+                s.IsCash,
+                s.ChangeGiven,
+                s.KeptChange,
+                s.StaffId,
+                RungUpBy = !string.IsNullOrWhiteSpace(s.StaffDisplayName) ? s.StaffDisplayName
+                    : !string.IsNullOrWhiteSpace(s.StaffUsername) ? s.StaffUsername
+                    : UnknownEmployee,
+            }),
+        });
+    }
+
     // GET api-pos/starting-cash?locationId=&from=2026-10-01&to=2026-10-09   (manager only)
     [HttpGet]
     public async Task<IActionResult> GetAll(
