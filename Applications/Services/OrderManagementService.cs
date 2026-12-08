@@ -14,6 +14,7 @@ using Applications.SeniorPwd;
 using Applications.StaffAlerts;
 using Applications.RequestProtection;
 using Microsoft.Extensions.Logging;
+using System.Linq.Expressions;
 
 namespace Applications.Services;
 
@@ -195,7 +196,11 @@ public class OrderManagementService : IOrderManagementService
     private static readonly string[] OpenOrderStatuses =
         ["Pending", "Awaiting Stock", "Processing", "Paid", "Shipped", "Delivered", "Refund Requested", "Void Requested"];
 
-    public async Task<List<OrderManagementResponseDto>> GetAllOrdersAsync(OrderFilterDto filter)
+    /// <summary>
+    /// Orders the caller may list: every branch for a super user, otherwise only their assigned branches.
+    /// Null when the caller has no branch, or asked for a branch that isn't theirs.
+    /// </summary>
+    private IQueryable<Order>? OrdersInScope(int? locationId)
     {
         var currentUser = _httpContextAccessor.HttpContext?.GetCurrentUser();
         var query = _db.Orders.AsQueryable();
@@ -204,20 +209,28 @@ public class OrderManagementService : IOrderManagementService
         {
             var allowedLocations = currentUser.LocationIds;
             if (allowedLocations.Length == 0 ||
-                (filter.LocationId.HasValue && !allowedLocations.Contains(filter.LocationId.Value)))
+                (locationId.HasValue && !allowedLocations.Contains(locationId.Value)))
             {
-                return [];
+                return null;
             }
 
             query = query.Where(order =>
                 order.LocationId.HasValue && allowedLocations.Contains(order.LocationId.Value));
-            if (filter.LocationId.HasValue)
+            if (locationId.HasValue)
             {
-                query = query.Where(order => order.LocationId == filter.LocationId.Value);
+                query = query.Where(order => order.LocationId == locationId.Value);
             }
         }
-        else if (filter.LocationId.HasValue && filter.LocationId.Value > 0)
-            query = query.Where(order => order.LocationId == filter.LocationId.Value);
+        else if (locationId.HasValue && locationId.Value > 0)
+            query = query.Where(order => order.LocationId == locationId.Value);
+
+        return query;
+    }
+
+    public async Task<List<OrderManagementResponseDto>> GetAllOrdersAsync(OrderFilterDto filter)
+    {
+        var query = OrdersInScope(filter.LocationId);
+        if (query is null) return [];
 
         if (!string.IsNullOrWhiteSpace(filter.OrderStatus))
             query = query.Where(o => o.OrderStatus == filter.OrderStatus);
@@ -258,6 +271,168 @@ public class OrderManagementService : IOrderManagementService
         var response = orders.Select(MapToResponse).ToList();
         await AttachDeliveryConfirmationsAsync(response);
         return response;
+    }
+
+    // ────────────────────────────────────────────────────
+    // Issue #80: one page of the Order Management screen
+    // ────────────────────────────────────────────────────
+
+    // Statuses listed outside the Active tab. Pending is hidden from every tab.
+    private static readonly string[] NotActiveStatuses =
+        ["Pending", "Paid", "Completed", "Delivered", "Rejected", "Cancelled", "Refund Requested", "Refunded", "Void Requested", "Voided"];
+
+    /// <summary>What decides an order's tab, worked out in the database.</summary>
+    private sealed class OrderFacts
+    {
+        public int OrderId { get; init; }
+        public DateTime CreatedAt { get; init; }
+        public string Status { get; init; } = string.Empty;
+        // The latest decision on a refund request was a rejection.
+        public bool RefundRejected { get; init; }
+        // A void request was rejected and the sale stands.
+        public bool VoidRejected { get; init; }
+        // Some items were refunded (partial refunds stay Completed).
+        public bool Refunded { get; init; }
+    }
+
+    private IQueryable<OrderFacts> FactsOf(IQueryable<Order> orders) => orders.Select(o => new OrderFacts
+    {
+        OrderId = o.OrderId,
+        CreatedAt = o.CreatedAt,
+        Status = o.OrderStatus,
+        RefundRejected = o.StatusHistory.Any(h => h.OldStatus == "Refund Requested")
+            ? (o.StatusHistory
+                .Where(h => h.OldStatus == "Refund Requested")
+                .OrderByDescending(h => h.CreatedAt).ThenBy(h => h.Id)
+                .Select(h => h.Remarks)
+                .FirstOrDefault() ?? "").ToLower().StartsWith("refund rejected")
+            : (o.RejectionRemarks ?? "").ToLower().StartsWith("refund rejected"),
+        VoidRejected = (o.RejectionRemarks ?? "").ToLower().StartsWith("void rejected")
+            || o.StatusHistory.Any(h => h.OldStatus == "Void Requested" && h.NewStatus == "Completed"),
+        Refunded = _db.RefundRequests.Any(r => r.OrderId == o.OrderId && r.Status == "Approved" && r.QuantityToReturn > 0),
+    });
+
+    /// <summary>The orders one tab (and its status filter) lists; the same rules the screen used to apply.</summary>
+    private static Expression<Func<OrderFacts, bool>> TabFilter(string tab, string? status) => (tab, status) switch
+    {
+        ("active", "processing") => f => f.Status == "Processing",
+        ("active", "shipped") => f => f.Status == "Shipped",
+        ("paid", _) => f => f.Status == "Paid",
+        ("completed", _) => f => (f.Status == "Completed" || f.Status == "Delivered") && !f.RefundRejected,
+        ("refunds", "requested") => f => f.Status == "Refund Requested",
+        ("refunds", "refunded") => f => f.Status == "Refunded" || (f.Status != "Refund Requested" && f.Refunded),
+        ("refunds", "rejected") => f => f.Status == "Completed" && f.RefundRejected,
+        ("refunds", _) => f => f.Status == "Refund Requested" || f.Status == "Refunded" || f.Refunded
+                               || (f.Status == "Completed" && f.RefundRejected),
+        ("voids", "requested") => f => f.Status == "Void Requested",
+        ("voids", "voided") => f => f.Status == "Voided",
+        ("voids", "rejected") => f => f.Status == "Completed" && f.VoidRejected,
+        ("voids", _) => f => f.Status == "Void Requested" || f.Status == "Voided" || (f.Status == "Completed" && f.VoidRejected),
+        ("cancelled", _) => f => f.Status == "Cancelled" || f.Status == "Rejected",
+        _ => f => !NotActiveStatuses.Contains(f.Status),
+    };
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string?), Func<OrderFacts, bool>> CompiledTabFilters = new();
+
+    private static Func<OrderFacts, bool> CompiledTabFilter(string tab, string? status) =>
+        CompiledTabFilters.GetOrAdd((tab, status), key => TabFilter(key.Item1, key.Item2).Compile());
+
+    private static readonly string[] Tabs = ["active", "paid", "completed", "refunds", "voids", "cancelled"];
+
+    public async Task<OrderPageResponseDto> GetOrderPageAsync(OrderPageQueryDto request)
+    {
+        var tab = request.Tab?.Trim().ToLowerInvariant() is { } t && Tabs.Contains(t) ? t : "active";
+        var status = request.Status?.Trim().ToLowerInvariant() is { Length: > 0 } s && s != "all" ? s : null;
+        var pageSize = Math.Clamp(request.PageSize, 1, OrderPageResponseDto.MaxPageSize);
+        var answer = new OrderPageResponseDto { Page = 1, PageSize = pageSize };
+
+        var scope = OrdersInScope(request.LocationId);
+        if (scope is null) return answer;
+
+        // Pending leftovers and web orders (handled by CRMS) are never listed.
+        var orders = scope.AsNoTracking().Where(o =>
+            o.OrderStatus != "Pending" &&
+            o.OrderType.ToLower() != "online" &&
+            o.OrderSource.ToLower() != "ecommerce" && o.OrderSource.ToLower() != "e-commerce");
+
+        var channel = request.Channel?.Trim().ToLowerInvariant();
+        if (channel == "walk-in")
+            orders = orders.Where(o => o.OrderType.ToLower() == "store" || o.OrderType.ToLower() == "walk-in");
+        else if (!string.IsNullOrEmpty(channel) && channel != "all")
+            orders = orders.Where(o => o.OrderType.ToLower() == channel);
+
+        var term = request.Search?.Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(term))
+            orders = orders.Where(o =>
+                o.OrderNumber.ToLower().Contains(term) ||
+                o.OrderId.ToString().Contains(term) ||
+                (o.SeniorPwdName ?? "").ToLower().Contains(term) ||
+                (o.ContactPerson ?? "").ToLower().Contains(term));
+
+        var facts = FactsOf(orders);
+
+        // Badge counts for the whole scope in one read: orders grouped by what decides their tab.
+        var groups = (await facts
+            .GroupBy(f => new { f.Status, f.RefundRejected, f.VoidRejected, f.Refunded })
+            .Select(g => new { g.Key.Status, g.Key.RefundRejected, g.Key.VoidRejected, g.Key.Refunded, Count = g.Count() })
+            .ToListAsync())
+            .Select(g => (Facts: new OrderFacts { Status = g.Status, RefundRejected = g.RefundRejected, VoidRejected = g.VoidRejected, Refunded = g.Refunded }, g.Count))
+            .ToList();
+        int Tally(string countTab, string? countStatus = null)
+        {
+            var listed = CompiledTabFilter(countTab, countStatus);
+            return groups.Where(g => listed(g.Facts)).Sum(g => g.Count);
+        }
+
+        answer.Counts = new OrderTabCountsDto
+        {
+            Active = Tally("active"),
+            Processing = Tally("active", "processing"),
+            Shipped = Tally("active", "shipped"),
+            Paid = Tally("paid"),
+            Completed = Tally("completed"),
+            Refunds = Tally("refunds"),
+            RefundRequested = Tally("refunds", "requested"),
+            Refunded = Tally("refunds", "refunded"),
+            RefundRejected = Tally("refunds", "rejected"),
+            Voids = Tally("voids"),
+            VoidRequested = Tally("voids", "requested"),
+            Voided = Tally("voids", "voided"),
+            VoidRejected = Tally("voids", "rejected"),
+            Cancelled = Tally("cancelled"),
+        };
+        answer.Total = Tally(tab, status);
+
+        // A page past the end (its last row just left the tab) answers with the last page.
+        var lastPage = Math.Max(1, (answer.Total + pageSize - 1) / pageSize);
+        answer.Page = Math.Clamp(request.Page, 1, lastPage);
+        if (answer.Total == 0) return answer;
+
+        var ids = await facts
+            .Where(TabFilter(tab, status))
+            .OrderByDescending(f => f.CreatedAt).ThenByDescending(f => f.OrderId)
+            .Skip((answer.Page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(f => f.OrderId)
+            .ToListAsync();
+        if (ids.Count == 0) return answer;
+
+        // Full detail only for the rows on this page.
+        var details = (await _db.Orders
+            .AsNoTracking()
+            .Include(o => o.OrderItems)
+                .ThenInclude(oi => oi.ProductVariation)
+                    .ThenInclude(v => v.Product)
+            .Include(o => o.Payments)
+            .Include(o => o.Location)
+            .Include(o => o.StatusHistory)
+            .Where(o => ids.Contains(o.OrderId))
+            .ToListAsync())
+            .ToDictionary(o => o.OrderId);
+
+        answer.Items = ids.Where(details.ContainsKey).Select(id => MapToResponse(details[id])).ToList();
+        await AttachDeliveryConfirmationsAsync(answer.Items);
+        return answer;
     }
 
     // ────────────────────────────────────────────────────
