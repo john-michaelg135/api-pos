@@ -125,6 +125,37 @@ public class OrderManagementController : ControllerBase
         return Ok(orders);
     }
 
+    // GET api-pos/order-management/orders/page?Tab=refunds&Status=requested&Channel=walk-in&Search=...&Page=2&PageSize=12
+    // Issue #80: one page of the screen and every tab's count. Branch scope, tab, filters and search
+    // are applied in the database before the page is cut.
+    [HttpGet("orders/page")]
+    [ProducesResponseType(typeof(OrderPageResponseDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetOrderPage([FromQuery] OrderPageQueryDto query)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(await _orderManagementService.GetOrderPageAsync(query ?? new OrderPageQueryDto()));
+    }
+
+    // GET api-pos/order-management/orders/{orderId}
+    // Issue #80: one order in full, for a notification link to an order on any page. An order outside
+    // the caller's branches answers 404, the same as one that doesn't exist.
+    [HttpGet("orders/{orderId:int}")]
+    [ProducesResponseType(typeof(OrderManagementResponseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetOrder(int orderId)
+    {
+        Response.Headers.CacheControl = "no-store";
+        try
+        {
+            var order = await _orderManagementService.GetOrderAsync(orderId);
+            return order == null ? NotFound($"Order with ID {orderId} not found.") : Ok(order);
+        }
+        catch (InvalidOperationException)
+        {
+            return NotFound($"Order with ID {orderId} not found.");
+        }
+    }
+
     // ── POS-015: COD delivery confirmation ──
 
     // PUT api-pos/order-management/orders/{orderId}/confirm-delivery

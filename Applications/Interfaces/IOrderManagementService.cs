@@ -27,6 +27,8 @@ public interface IOrderManagementService
 
     // POS-014: Unified order list with filters
     Task<List<OrderManagementResponseDto>> GetAllOrdersAsync(OrderFilterDto filter);
+    // Issue #80: one page of the Order Management screen, with every tab's count
+    Task<OrderPageResponseDto> GetOrderPageAsync(OrderPageQueryDto query);
 
     // POS-015: COD auto-mark paid on delivery confirm
     Task<OrderManagementResponseDto?> ConfirmDeliveryAsync(int orderId, int confirmedBy);
