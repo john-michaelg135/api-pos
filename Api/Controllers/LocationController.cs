@@ -11,29 +11,35 @@ namespace Api.Controllers;
 [Route("api-pos/locations")]
 public class LocationController : ControllerBase
 {
-    // Tells the browser whether the automatic branch push to SCMS worked ("ok" or "failed").
+    // Tell the browser how the automatic branch sync went. SCMS: "ok" or "failed".
+    // HRMS: "ok", "failed", "off" (not configured) or "skipped" (nothing HRMS uses changed).
     private const string ScmsSyncHeader = "X-Scms-Sync";
+    private const string HrmsSyncHeader = "X-Hrms-Sync";
 
     private readonly ILocationService _locationService;
     private readonly IPortalUserDirectory _portalUserDirectory;
-    private readonly ScmsLocationSyncService _scmsLocationSync;
+    private readonly LocationSyncService _locationSync;
 
     public LocationController(
         ILocationService locationService,
         IPortalUserDirectory portalUserDirectory,
-        ScmsLocationSyncService scmsLocationSync)
+        LocationSyncService locationSync)
     {
         _locationService = locationService;
         _portalUserDirectory = portalUserDirectory;
-        _scmsLocationSync = scmsLocationSync;
+        _locationSync = locationSync;
     }
 
-    // After a branch is added or changed, send SCMS the updated list. The save has already
-    // happened, so a failure here only sets the header; the "Sync branches" button retries.
-    private async Task PushBranchesToScmsAsync()
+    // After a branch is added or changed, send SCMS the updated list and tell HRMS if a store or
+    // bazaar was added, renamed, retyped, closed or reopened. The save has already happened, so a
+    // failure here only sets the headers; the "Sync branches" button retries.
+    private async Task SyncBranchesAsync(BranchState? before, LocationResponseDto after)
     {
-        var result = await _scmsLocationSync.PushAllAsync(HttpContext.RequestAborted);
-        Response.Headers[ScmsSyncHeader] = result.Success ? "ok" : "failed";
+        var change = HrmsBranchChange.From(before,
+            new BranchState(after.LocationId, after.LocationName, after.LocationType, after.IsActive));
+        var report = await _locationSync.SyncAllAsync(change, HttpContext.RequestAborted);
+        Response.Headers[ScmsSyncHeader] = report.Scms.Success ? "ok" : "failed";
+        Response.Headers[HrmsSyncHeader] = report.Hrms.Status;
     }
 
     // Everyone with POS access, by Portal user id; their roles decide the one-per-role limit.
@@ -77,7 +83,7 @@ public class LocationController : ControllerBase
         if (string.IsNullOrWhiteSpace(dto.LocationName)) return BadRequest("Location name is required.");
 
         var location = await _locationService.CreateLocationAsync(dto);
-        await PushBranchesToScmsAsync();
+        await SyncBranchesAsync(before: null, location);
         return CreatedAtAction(nameof(GetAllLocations), null, location);
     }
 
@@ -94,9 +100,10 @@ public class LocationController : ControllerBase
         {
             // Turning "Allow multiple employees" off checks the roster's roles, which the Portal owns.
             var staff = dto.AllowMultipleEmployees == false ? await StaffByIdAsync() : null;
+            var before = await _locationSync.SnapshotAsync(locationId, HttpContext.RequestAborted);
             var location = await _locationService.UpdateLocationAsync(locationId, dto, staff);
             if (location == null) return NotFound("Location not found.");
-            await PushBranchesToScmsAsync();
+            await SyncBranchesAsync(before, location);
             return Ok(location);
         }
         catch (PortalDirectoryNotConfiguredException)
@@ -118,8 +125,27 @@ public class LocationController : ControllerBase
     {
         if (PosRoleAuthorization.RequireAdministrator(HttpContext) is { } denied) return denied;
 
-        var result = await _scmsLocationSync.PushAllAsync(HttpContext.RequestAborted);
+        var result = await _locationSync.PushAllAsync(HttpContext.RequestAborted);
         return result.Success ? Ok(result) : StatusCode(StatusCodes.Status502BadGateway, result);
+    }
+
+    // POST api-pos/locations/sync
+    // The "Sync branches" button: every location to SCMS and a full "resync" to HRMS, together.
+    // 200 unless every system that is configured failed (502). An unconfigured HRMS is "off", not a failure.
+    [HttpPost("sync")]
+    [ProducesResponseType(typeof(LocationSyncReport), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(LocationSyncReport), StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> SyncBranches()
+    {
+        if (PosRoleAuthorization.RequireAdministrator(HttpContext) is { } denied) return denied;
+
+        var report = await _locationSync.SyncAllAsync(
+            new Api.Contracts.Hrms.HrmsBranchChangeDto { Kind = HrmsBranchChange.Resync },
+            HttpContext.RequestAborted);
+        var hrmsFailed = report.Hrms.Status == Api.Contracts.Hrms.HrmsSyncResult.Failed;
+        var hrmsOff = report.Hrms.Status == Api.Contracts.Hrms.HrmsSyncResult.Off;
+        var allFailed = !report.Scms.Success && (hrmsFailed || hrmsOff);
+        return allFailed ? StatusCode(StatusCodes.Status502BadGateway, report) : Ok(report);
     }
 
     // ── User → location assignments ──

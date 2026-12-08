@@ -113,7 +113,8 @@ builder.Services.AddScoped<IScmsIntegrationService, ScmsIntegrationService>();
 builder.Services.AddScoped<IReconciliationService, ReconciliationService>(); // POS↔SCM reconciliation
 builder.Services.AddHostedService<ReconciliationSweepBackgroundService>(); // auto-retry failed SCM status callbacks
 builder.Services.AddScoped<IShiftAutoCloseService, ShiftAutoCloseService>();
-builder.Services.AddScoped<ScmsLocationSyncService>(); // pushes POS branches to SCMS
+builder.Services.AddScoped<LocationSyncService>(); // pushes POS branches to SCMS and store/bazaar changes to HRMS
+builder.Services.AddScoped<HrmsBranchListService>(); // the store/bazaar list HRMS reads and is sent (HRMS-BRANCH-SYNC.md)
 builder.Services.AddScoped<HrmsCashierSalesService>(); // cashier sales for HRMS (HRMS_SERVICE_KEY)
 builder.Services.AddScoped<TransferReceivingService>(); // Receive Stock for SCMS deliveries
 builder.Services.AddScoped<StockRequestService>(); // branch stock requests to IMS (STOCK-REQUEST-INTEGRATION.md)
@@ -159,6 +160,10 @@ builder.Services.AddHttpClient<ScmsApiClient>(client =>
 })
 // Service key (SCMS_API_KEY), X-Correlation-ID and X-Source-System on every call to SCMS.
 .AddHttpMessageHandler<ScmsRequestHeadersHandler>();
+
+// HRMS branch-change client (HRMS-BRANCH-SYNC.md). Reads HRMS_API_BASE_URL and HRMS_API_KEY itself;
+// with either unset nothing is sent. HRMS is on Vercel and answers fast, so a short timeout.
+builder.Services.AddHttpClient<HrmsApiClient>(client => client.Timeout = TimeSpan.FromSeconds(20));
 
 // Xendit client (US-POS-Xendit)
 builder.Services.AddHttpClient("XenditClient", client =>
@@ -333,6 +338,8 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(corsOrigins.Distinct().ToArray())
               .AllowAnyHeader()
               .AllowAnyMethod()
+              // How the branch sync to SCMS/HRMS went after a branch save (LocationController).
+              .WithExposedHeaders("X-Scms-Sync", "X-Hrms-Sync")
               .AllowCredentials());
 });
 
