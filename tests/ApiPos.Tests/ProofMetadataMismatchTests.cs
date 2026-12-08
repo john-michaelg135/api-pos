@@ -52,7 +52,7 @@ public class ProofMetadataMismatchTests
             RetentionType = "permanent",
             ExpiresAt = Now.AddSeconds(-1),
             ContentType = "image/png",
-            Size = 999,
+            Size = 0,
         };
 
         var found = ProofUploadService.MetadataMismatches(confirmed, Upload, Now);
@@ -63,7 +63,16 @@ public class ProofMetadataMismatchTests
         Assert.Contains("retentionType: expected 'temporary', got 'permanent'", found);
         Assert.Contains(found, m => m.StartsWith("expiresAt: expected after "));
         Assert.Contains("contentType: expected 'image/jpeg', got 'image/png'", found);
-        Assert.Contains("size: expected 1234, got 999", found);
+        Assert.Contains($"size: expected 1 to {ProofStorageOptions.MaxJpegBytes}, got 0", found);
+    }
+
+    [Fact]
+    public void A_stored_size_other_than_the_declared_one_is_allowed_within_the_budget()
+    {
+        // Seen live: browser declared 35738 bytes, storage re-encoded and reported 45121.
+        Assert.Empty(ProofUploadService.MetadataMismatches(Matching() with { Size = 45121 }, Upload, Now));
+        Assert.Equal([$"size: expected 1 to {ProofStorageOptions.MaxJpegBytes}, got {ProofStorageOptions.MaxJpegBytes + 1}"],
+            ProofUploadService.MetadataMismatches(Matching() with { Size = ProofStorageOptions.MaxJpegBytes + 1 }, Upload, Now));
     }
 
     [Fact]
