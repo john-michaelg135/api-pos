@@ -58,6 +58,19 @@ pages fast, api-pos remembers the Portal's answer for one session and Module for
   is never remembered, so it is asked again on the next call.
 - A revoked Module or a Role change at the Portal therefore takes effect within
   30 seconds.
+- A refusal is remembered for 10 minutes, not 30 seconds (issue #70). The Portal
+  writes every refusal to System Logs as "Denied a System request", so asking
+  again every 30 s flooded the logs. Keeping a "no" longer can only keep access
+  closed longer. Background checks (location selector, bell, Dashboard, Probe,
+  Starting Cash) use the 10-minute refusal. A route for one Module (someone
+  opening that Module) trusts a refusal for only 30 seconds, so a newly granted
+  Module works as soon as web-pos shows it after a browser refresh. Signing in
+  again also clears it (new handle, nothing remembered).
+- Routes that accept any of several Modules skip a Module still remembered as
+  refused, and, once the session's Role is known from a grant in the last 30 s,
+  every Module that Role can never use (for example Location Management and the
+  Dashboard for a Cashier). Those answers were thrown away anyway, so the same
+  Module is chosen; the Portal is simply asked less.
 - Calls that ask the same question at the same moment share one Portal call.
   Routes that accept any of several Modules (`/locations/mine`, the Dashboard,
   Probe, Starting Cash, the bell) ask them all at once and then read the answers
@@ -66,7 +79,8 @@ pages fast, api-pos remembers the Portal's answer for one session and Module for
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `PORTAL_VALIDATION_CACHE_SECONDS` | `30` | How long an answer is reused. `0` turns it off; values above `60` are treated as `60`. |
+| `PORTAL_VALIDATION_CACHE_SECONDS` | `30` | How long a grant is reused. `0` turns it off; values above `60` are treated as `60`. |
+| `PORTAL_DENIAL_CACHE_SECONDS` | `600` | How long a refusal is reused. `0` turns it off; values above `900` are treated as `900`. |
 | `SERVER_TIMING_ENABLED` | `true` | Adds a `Server-Timing` header to every response: `portal` (Portal check, `cached` or `asked`), `db` (EF Core query time and count) and `app` (time until the response starts). `false` turns it off. |
 
 To read the timings, open DevTools → Network, pick a request and open **Timing**
