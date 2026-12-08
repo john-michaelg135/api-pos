@@ -61,8 +61,11 @@ pages fast, api-pos remembers the Portal's answer for one session and Module for
 - A refusal is remembered for 10 minutes, not 30 seconds (issue #70). The Portal
   writes every refusal to System Logs as "Denied a System request", so asking
   again every 30 s flooded the logs. Keeping a "no" longer can only keep access
-  closed longer. A newly granted Module shows up within 10 minutes, or at once
-  after the Staff member signs in again (new handle, nothing remembered).
+  closed longer. Background checks (location selector, bell, Dashboard, Probe,
+  Starting Cash) use the 10-minute refusal. A route for one Module (someone
+  opening that Module) trusts a refusal for only 30 seconds, so a newly granted
+  Module works as soon as web-pos shows it after a browser refresh. Signing in
+  again also clears it (new handle, nothing remembered).
 - Routes that accept any of several Modules skip a Module still remembered as
   refused, and, once the session's Role is known from a grant in the last 30 s,
   every Module that Role can never use (for example Location Management and the

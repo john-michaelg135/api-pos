@@ -188,13 +188,17 @@ public sealed class PortalSessionMiddleware
         // granted. A Module still remembered as refused is dropped (it would have been skipped anyway), and once
         // this session's Role is known (from a grant in the last 30 s) so are the Modules that Role can never
         // use (they would have been rejected after the answer). The Module chosen is the same; the batch is smaller.
+        // A route for one Module is someone opening that Module (it is in their sidebar), so a refusal is trusted
+        // only for the grant window there: a Module granted a moment ago works as soon as web-pos shows it after a
+        // refresh. "Any of" routes (location selector, bell, Dashboard, Probe, Starting Cash) keep the long window.
+        TimeSpan? trustDenialFor = anyOfModules ? null : _answers.Window;
         var knownRole = _answers.RememberedRole(handle);
         var roleExcludedAll = knownRole is not null && modulesToValidate.All(m => !RoleMayUseModule(knownRole, m));
         modulesToValidate =
         [
             .. modulesToValidate.Where(module =>
                 (knownRole is null || RoleMayUseModule(knownRole, module)) &&
-                !_answers.IsRememberedDenial(handle, module)),
+                !_answers.IsRememberedDenial(handle, module, trustDenialFor)),
         ];
         PortalValidationResponse? validation = null;
         var validatedModule = string.Empty;
@@ -217,7 +221,8 @@ public sealed class PortalSessionMiddleware
                     PortalDecision.Denied => PortalAnswerKind.Denial,
                     _ => PortalAnswerKind.Forget,
                 },
-                context.RequestAborted)));
+                context.RequestAborted,
+                trustDenialFor)));
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {

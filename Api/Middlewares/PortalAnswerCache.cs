@@ -59,26 +59,32 @@ public sealed class PortalAnswerCache<TAnswer>
     /// The remembered answer when one is fresh, otherwise the Portal's (asked once however many callers wait).
     /// <paramref name="kindOf"/> decides how long a new answer may be kept. <paramref name="ask"/> must not
     /// depend on one caller's cancellation, since other callers may be waiting on the same call.
+    /// <paramref name="trustDenialFor"/>, when given, is how old a remembered refusal may be for this caller;
+    /// an older one is asked again (and the new answer remembered as usual).
     /// </summary>
     public async Task<(TAnswer Answer, bool FromCache)> GetAsync(
         string sessionHandle,
         string module,
         Func<Task<TAnswer>> ask,
         Func<TAnswer, PortalAnswerKind> kindOf,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? trustDenialFor = null)
     {
         var key = KeyFor(sessionHandle, module);
 
-        if (TryFresh(key, out var hit)) return (hit.Answer, true);
+        if (TryFresh(key, out var hit, trustDenialFor)) return (hit.Answer, true);
 
         var call = _inFlight.GetOrAdd(key, _ => new Lazy<Task<TAnswer>>(() => AskAndRemember(key, ask, kindOf)));
         var answer = await call.Value.WaitAsync(cancellationToken);
         return (answer, false);
     }
 
-    /// <summary>True while a refusal for this session and Module is remembered: asking again would only be refused.</summary>
-    public bool IsRememberedDenial(string sessionHandle, string module) =>
-        TryFresh(KeyFor(sessionHandle, module), out var hit) && hit.Kind == PortalAnswerKind.Denial;
+    /// <summary>
+    /// True while a refusal for this session and Module is remembered (no older than <paramref name="trustDenialFor"/>
+    /// when given): asking again would only be refused.
+    /// </summary>
+    public bool IsRememberedDenial(string sessionHandle, string module, TimeSpan? trustDenialFor = null) =>
+        TryFresh(KeyFor(sessionHandle, module), out var hit, trustDenialFor) && hit.Kind == PortalAnswerKind.Denial;
 
     /// <summary>Keeps the Role the Portal just confirmed for this session, for the grant window.</summary>
     public void RememberRole(string sessionHandle, string role)
@@ -96,9 +102,16 @@ public sealed class PortalAnswerCache<TAnswer>
             : null;
     }
 
-    private bool TryFresh(string key, out Remembered hit)
+    private bool TryFresh(string key, out Remembered hit, TimeSpan? trustDenialFor = null)
     {
-        if (_remembered.TryGetValue(key, out hit!) && _clock.GetUtcNow() - hit.At < hit.Window) return true;
+        if (_remembered.TryGetValue(key, out hit!))
+        {
+            var window = hit.Kind == PortalAnswerKind.Denial && trustDenialFor is { } limit && limit < hit.Window
+                ? limit
+                : hit.Window;
+            if (_clock.GetUtcNow() - hit.At < window) return true;
+        }
+
         hit = null!;
         return false;
     }

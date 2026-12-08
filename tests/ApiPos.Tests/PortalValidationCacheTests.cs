@@ -293,14 +293,51 @@ public class PortalValidationCacheTests
         Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached);
 
         clock.Now += TimeSpan.FromSeconds(31);
-        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report")).Status);   // refusal still remembered
+        Assert.True((await Send(middleware, "/api-pos/locations/mine")).Reached);            // refusals still remembered
         Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached);  // grant asked again
-        Assert.Equal(["Sales Reports", "Sales Processing", "Sales Processing"], portal.Asked.Select(a => a.Module));
+        Assert.Equal(1, portal.Asked.Count(a => a.Module == "Sales Reports"));
 
         portal.Granted = ["Sales Processing", "Sales Reports"]; // newly granted by an Administrator
         clock.Now += TimeSpan.FromSeconds(570);
-        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report")).Reached);    // asked again after 10 min
-        Assert.Equal(4, portal.Asked.Count(a => a.Module is "Sales Reports" or "Sales Processing"));
+        portal.Asked.Clear();
+        var mine = await Send(middleware, "/api-pos/locations/mine");                       // asked again after 10 min
+        Assert.Contains(portal.Asked, a => a.Module == "Sales Reports");
+        Assert.True(mine.Reached);
+    }
+
+    [Fact]
+    public async Task Opening_a_Module_trusts_a_refusal_for_thirty_seconds_only()
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Role = "Manager", Granted = ["Sales Processing"] };
+        var middleware = Middleware(portal, clock);
+
+        Assert.True((await Send(middleware, "/api-pos/locations/mine")).Reached); // Sales Reports refused here
+        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report")).Status);
+        Assert.Equal(1, portal.Asked.Count(a => a.Module == "Sales Reports"));      // within 30 s: not asked again
+
+        portal.Granted = ["Sales Processing", "Sales Reports"]; // granted; the person refreshes and opens it
+        clock.Now += TimeSpan.FromSeconds(31);
+        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report")).Reached);
+        Assert.Equal(2, portal.Asked.Count(a => a.Module == "Sales Reports"));
+    }
+
+    [Fact]
+    public async Task The_location_selector_and_bell_keep_the_ten_minute_refusal()
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Role = "Manager", Granted = ["Order Management"] };
+        var middleware = Middleware(portal, clock);
+
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True((await Send(middleware, "/api-pos/notifications/unread-count")).Reached);
+            Assert.True((await Send(middleware, "/api-pos/locations/mine")).Reached);
+            clock.Now += TimeSpan.FromSeconds(60);
+        }
+
+        Assert.Equal(1, portal.Asked.Count(a => a.Module == "Stock Management"));
+        Assert.Equal(1, portal.Asked.Count(a => a.Module == "Sales Processing"));
     }
 
     [Fact]
