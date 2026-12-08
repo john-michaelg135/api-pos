@@ -60,26 +60,73 @@ public class OrderEntryService : IOrderEntryService
         var currentUser = _httpContextAccessor.HttpContext?.GetCurrentUser();
         if (currentUser?.SubRole == "Cashier")
         {
-            locationId = currentUser.LocationId;
+            // Issue #79: a cashier sells at the register they picked, as long as it is one of
+            // theirs; anything else falls back to their current branch. Cashiers never see
+            // unpriced items, so they are not read for them.
+            if (!locationId.HasValue || !currentUser.LocationIds.Contains(locationId.Value))
+                locationId = currentUser.LocationId;
+            includeUnpriced = false;
         }
 
+        if (!locationId.HasValue)
+            return await CatalogGridAsync(includeUnpriced);
+
+        // Issue #79: for a branch, one read from that branch's stock rows. Only what the branch
+        // carries (a stock record there, received or adjusted at some point), with its quantity,
+        // product and selling price in the same query, instead of a membership check followed
+        // by a second read for quantities. Stock has one row per variation and branch.
+        var branchId = locationId.Value;
+        var rows = await _db.Stocks
+            .AsNoTracking()
+            .Where(s => s.LocationId == branchId && s.Variation!.IsActive && s.Variation.Product.IsActive)
+            .Select(s => new
+            {
+                s.Quantity,
+                s.Variation!.VariationId,
+                s.Variation.VariationName,
+                s.Variation.Product.ProductId,
+                s.Variation.Product.ProductName,
+                ProductImage = s.Variation.Product.PosImage ?? s.Variation.Product.ProductImage,
+                s.Variation.Product.ProductCategory,
+                Price = s.Variation.ProductPrices
+                    .Where(pp => pp.IsActive && pp.Price > 0)
+                    .Select(pp => (decimal?)pp.Price)
+                    .FirstOrDefault(),
+            })
+            // Unpriced variations (e.g. just synced from SCMS) can't be sold until a manager prices
+            // them; managers ask for them anyway so the sales screen can show them as "No price set".
+            .Where(r => includeUnpriced || r.Price != null)
+            .OrderBy(r => r.ProductName)
+            .ThenBy(r => r.VariationName)
+            .ToListAsync();
+
+        return rows.Select(r => new ProductGridItemDto
+        {
+            ProductId       = r.ProductId,
+            ProductName     = r.ProductName,
+            ProductImage    = r.ProductImage,
+            ProductCategory = r.ProductCategory,
+            VariationId     = r.VariationId,
+            VariationName   = r.VariationName,
+            Price           = r.Price ?? 0,
+            HasPrice        = r.Price != null,
+            // EC-004: stock availability at the branch
+            StockQuantity   = r.Quantity,
+            IsInStock       = r.Quantity > 0,
+        }).ToList();
+    }
+
+    /// <summary>The whole active catalog, for callers with no branch. No stock overlay.</summary>
+    private async Task<List<ProductGridItemDto>> CatalogGridAsync(bool includeUnpriced)
+    {
         var query = _db.ProductVariations
             .AsNoTracking()
             .Where(v => v.IsActive && v.Product.IsActive);
 
-        // For a branch, only what that branch carries: variations with a stock record there
-        // (received or adjusted at some point), not the whole catalog.
-        if (locationId.HasValue)
-            query = query.Where(v => _db.Stocks.Any(s => s.VariationId == v.VariationId && s.LocationId == locationId.Value));
-
-        // Unpriced variations (e.g. just synced from SCMS) can't be sold until a manager prices
-        // them; the sales screen asks for them anyway so it can show them as "No price set".
         if (!includeUnpriced)
             query = query.Where(v => v.ProductPrices.Any(pp => pp.IsActive && pp.Price > 0));
 
-        var gridItems = await query
-            .Include(v => v.Product)
-            .Include(v => v.ProductPrices.Where(pp => pp.IsActive))
+        return await query
             .Select(v => new ProductGridItemDto
             {
                 ProductId       = v.Product.ProductId,
@@ -97,26 +144,6 @@ public class OrderEntryService : IOrderEntryService
             .OrderBy(g => g.ProductName)
             .ThenBy(g => g.VariationName)
             .ToListAsync();
-
-        // EC-004: overlay stock availability when locationId is provided
-        if (locationId.HasValue)
-        {
-            var varIds = gridItems.Select(g => g.VariationId).ToList();
-            var stocks = await _db.Stocks
-                .AsNoTracking()
-                .Where(s => s.LocationId == locationId.Value && varIds.Contains(s.VariationId))
-                .ToListAsync();
-            var stockMap = stocks.ToDictionary(s => s.VariationId, s => s.Quantity);
-            foreach (var item in gridItems)
-            {
-                if (stockMap.TryGetValue(item.VariationId, out var qty))
-                { item.StockQuantity = qty; item.IsInStock = qty > 0; }
-                else
-                { item.StockQuantity = 0;  item.IsInStock = false; }
-            }
-        }
-
-        return gridItems;
     }
 
     // ────────────────────────────────────────────────────
