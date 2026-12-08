@@ -336,6 +336,34 @@ public class ProbeAnomalyTests
     }
 
     [Fact]
+    public async Task A_page_past_the_last_answers_with_the_last_page_and_totals_follow_the_status_counts()
+    {
+        using var pos = new PosHarness();
+        var scenario = Fixture("rules-scenario.json");
+        Seed(pos, scenario);
+        await Scanner(pos).ScanHistoryAsync(Utc(scenario.GetProperty("until_utc").GetString()!), scenario.GetProperty("days").GetInt32(), null);
+        var everyBranch = new ProbeScope(null, "All branches", []);
+        var alerts = new ProbeAnomalyAlertService(pos.Db);
+        var stored = await pos.Db.ProbeAnomalyAlerts.CountAsync();
+        Assert.True(stored > 2);
+
+        // Issue #78: the last alert on the last page was reviewed, so the browser still asks for a page that is gone.
+        var page = await alerts.ListAsync(everyBranch, stored + 5, 1, null);
+        Assert.Equal((stored, stored, stored), (page.Page, page.TotalPages, page.Total));
+        Assert.Single(page.Alerts);
+        Assert.Equal(stored, page.StatusCounts.Values.Sum());
+
+        var fresh = await alerts.ListAsync(everyBranch, 9, 10, "New");
+        Assert.Equal(page.StatusCounts["New"], fresh.Total);
+        Assert.Equal(fresh.TotalPages, fresh.Page);
+
+        // Nothing under a status: page 1 of none, not page 0.
+        var none = await alerts.ListAsync(everyBranch, 3, 10, "Dismissed");
+        Assert.Equal((0, 0, 3), (none.Total, none.TotalPages, none.Page));
+        Assert.Empty(none.Alerts);
+    }
+
+    [Fact]
     public async Task Replays_retries_and_overlapping_scans_keep_one_alert_with_its_review()
     {
         using var pos = new PosHarness();

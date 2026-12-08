@@ -150,7 +150,12 @@ public class ProbeAnomalyAlertService
         foreach (var s in Statuses) counts.TryAdd(s, 0);
 
         var filtered = Statuses.Contains(status) ? scoped.Where(a => a.Status == status) : scoped;
-        var total = await filtered.CountAsync(ct);
+        // Issue #78: the status counts already hold the total, so it isn't counted a second time.
+        var total = Statuses.Contains(status) ? counts[status!] : counts.Values.Sum();
+        var totalPages = (total + pageSize - 1) / pageSize;
+        // Past the last page (its last alert was just reviewed): answer with the last page instead of an empty one,
+        // so the browser doesn't have to ask again.
+        if (totalPages > 0 && page > totalPages) page = totalPages;
         var rows = await filtered.OrderByDescending(a => a.OccurredAt).ThenByDescending(a => a.DetectedAt).ThenBy(a => a.AlertId)
             .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
         var state = await _db.ProbeAnomalyScanStates.AsNoTracking().FirstOrDefaultAsync(s => s.Id == ProbeAnomalyScanner.StateId, ct);
@@ -161,7 +166,7 @@ public class ProbeAnomalyAlertService
             Total = total,
             Page = page,
             PageSize = pageSize,
-            TotalPages = (total + pageSize - 1) / pageSize,
+            TotalPages = totalPages,
             StatusCounts = counts,
             Scan = new ProbeAnomalyScanInfo
             {
