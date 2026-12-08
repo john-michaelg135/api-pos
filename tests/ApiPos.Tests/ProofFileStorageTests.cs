@@ -37,9 +37,11 @@ public sealed class FakeFileStorage : IFileStorage
     public bool DeleteFails { get; set; }
     public int? ConfirmStatus { get; set; }
     public string? ConfirmContentTypeOverride { get; set; }
+    /// <summary>Re-encodes what the browser PUT (as the live storage does); the stored size then follows the new bytes.</summary>
+    public Func<byte[], byte[]>? Reencode { get; set; }
 
     /// <summary>The browser's PUT to the signed address.</summary>
-    public void Put(Guid id, byte[] bytes) => Files[id].Bytes = bytes;
+    public void Put(Guid id, byte[] bytes) => Files[id].Bytes = Reencode is { } reencode ? reencode(bytes) : bytes;
 
     private void Gate(string call)
     {
@@ -53,7 +55,7 @@ public sealed class FakeFileStorage : IFileStorage
     private StoredFile Describe(Guid id, Entry e) => new()
     {
         Id = id, Status = e.Status, Filename = e.Declared.Filename, ContentType = ConfirmContentTypeOverride ?? e.Declared.ContentType,
-        Size = e.Declared.Size, Visibility = e.Declared.Visibility, RetentionType = e.Retention, ExpiresAt = e.ExpiresAt,
+        Size = Reencode is not null && e.Bytes is { } stored ? stored.Length : e.Declared.Size, Visibility = e.Declared.Visibility, RetentionType = e.Retention, ExpiresAt = e.ExpiresAt,
     };
 
     public Task<UploadAddress> RequestUploadAsync(UploadRequest request, CancellationToken cancellationToken = default)
@@ -331,6 +333,20 @@ public class ProofFileStorageTests
         w.Storage.ConfirmStatus = 422;
         var mismatch = await Assert.ThrowsAsync<ProofUploadException>(() => w.Uploads.ConfirmAsync(4821, ProofKinds.Refund, started.PendingReference));
         Assert.Equal(422, mismatch.Status);
+    }
+
+    [Fact]
+    public async Task A_photo_storage_reencodes_to_a_different_size_is_accepted_at_the_stored_size()
+    {
+        using var w = new World();
+        w.Pos.SignIn(Cashier);
+        // Seen live: the browser sent 35738 bytes, storage kept a 45121-byte re-encode.
+        w.Storage.Reencode = _ => Jpeg(45121);
+
+        var (reference, _) = await w.UploadAsync(ProofKinds.Refund, size: 35738);
+
+        Assert.Empty(w.Storage.Deleted);
+        Assert.Equal(45121, w.Uploads.OpenReadyReference(4821, ProofKinds.Refund, reference).Size);
     }
 
     [Fact]

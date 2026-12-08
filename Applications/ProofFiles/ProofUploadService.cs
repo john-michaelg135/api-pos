@@ -173,6 +173,13 @@ public sealed class ProofUploadService : IProofUploadService
             await RejectAsync(upload, "metadata_mismatch", Mismatch, cancellationToken);
         }
 
+        // Storage may re-encode the photo after upload, so the stored size can differ from what the
+        // browser declared. Trust storage's size (already bounded above) and check the real bytes against it.
+        var storedSize = confirmed.Size;
+        if (storedSize != upload.Size)
+            _logger.LogInformation("Proof upload {FileId} for order {OrderId} ({Kind}): storage holds {StoredSize} bytes, browser declared {DeclaredSize}.",
+                upload.FileId, upload.OrderId, upload.Kind, storedSize, upload.Size);
+
         // Read the original back and check the real bytes, not just what storage was told.
         byte[] bytes;
         try
@@ -181,7 +188,7 @@ public sealed class ProofUploadService : IProofUploadService
             var url = FileStorageValues.SafeStorageUrl(viewed.Url);
             if (viewed.Id != upload.FileId || url is null)
                 throw new FileStorageException(null, "Storage returned no usable HTTPS view address.");
-            bytes = await _storage.ReadOriginalAsync(url, upload.Size, cancellationToken);
+            bytes = await _storage.ReadOriginalAsync(url, storedSize, cancellationToken);
         }
         catch (FileStorageException ex)
         {
@@ -189,11 +196,12 @@ public sealed class ProofUploadService : IProofUploadService
             throw new ProofUploadException(StatusCodes.Status503ServiceUnavailable, Unavailable);
         }
 
-        if (bytes.LongLength != upload.Size || !LooksLikeJpeg(bytes))
+        if (bytes.LongLength != storedSize || !LooksLikeJpeg(bytes))
             await RejectAsync(upload, "content_mismatch", Mismatch, cancellationToken);
 
         var ready = upload with
         {
+            Size = storedSize,
             Phase = ProofReferencePhases.Ready,
             ExpiresAt = now.Add(_options.ReadyReferenceLifetime).ToUnixTimeSeconds(),
             FileExpiresAt = confirmed.ExpiresAt!.Value.ToUnixTimeSeconds(),
@@ -204,7 +212,7 @@ public sealed class ProofUploadService : IProofUploadService
             ProofReferenceExpiresInSeconds = (int)_options.ReadyReferenceLifetime.TotalSeconds,
             Filename = upload.Filename,
             ContentType = upload.ContentType,
-            Size = upload.Size,
+            Size = storedSize,
         };
     }
 
@@ -322,7 +330,7 @@ public sealed class ProofUploadService : IProofUploadService
     }
 
     /// <summary>
-    /// Each way storage's confirm response differs from the pending reference, as
+    /// Each way storage's confirm response falls outside what the pending reference allows, as
     /// "field: expected X, got Y". Empty when it matches. Values are ids, enum strings,
     /// timestamps and sizes only, safe to log.
     /// </summary>
@@ -343,8 +351,9 @@ public sealed class ProofUploadService : IProofUploadService
             found.Add($"expiresAt: expected after {now:O}, got {expiresAt:O}");
         if (!string.Equals(confirmed.ContentType, upload.ContentType, StringComparison.OrdinalIgnoreCase))
             found.Add($"contentType: expected '{upload.ContentType}', got {Show(confirmed.ContentType)}");
-        if (confirmed.Size != upload.Size)
-            found.Add($"size: expected {upload.Size}, got {confirmed.Size}");
+        // Not compared with the declared size: storage may re-encode the photo. Only the budget applies.
+        if (confirmed.Size <= 0 || confirmed.Size > ProofStorageOptions.MaxJpegBytes)
+            found.Add($"size: expected 1 to {ProofStorageOptions.MaxJpegBytes}, got {confirmed.Size}");
         return found;
 
         static string Show(string? value) => value is null ? "null" : $"'{(value.Length > 40 ? value[..40] + "…" : value)}'";
