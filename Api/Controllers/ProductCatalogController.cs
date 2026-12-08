@@ -3,8 +3,6 @@ using Microsoft.AspNetCore.Mvc;
 using Applications.Interfaces;
 using Api.Contracts.ProductCatalog;
 using Api.Middlewares;
-using Infrastructures.Persistence;
-using Microsoft.EntityFrameworkCore;
 
 namespace Api.Controllers;
 
@@ -29,6 +27,18 @@ public class ProductCatalogController : ControllerBase
     {
         var products = await _productCatalogService.GetAllProductsAsync();
         return Ok(products);
+    }
+
+    // GET api-pos/product-catalog/pricing
+    // Issue #81: the Pricing screen's rows and counts in one read. Branch staff get the variations their
+    // branches carry (a stock record there), once each; the owner gets the whole catalog.
+    [HttpGet("pricing")]
+    [ProducesResponseType(typeof(PricingCatalogDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> GetPricing()
+    {
+        if (PricingScope(out var locationIds) is { } denied) return denied;
+        return Ok(await _productCatalogService.GetPricingAsync(locationIds));
     }
 
     // GET api-pos/product-catalog/products/{productId}
@@ -159,25 +169,11 @@ public class ProductCatalogController : ControllerBase
     [ProducesResponseType(typeof(List<PriceChangeDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetPriceChanges(
         [FromQuery] int? productId,
-        [FromQuery] int? variationId,
-        [FromServices] PosDbContext db)
+        [FromQuery] int? variationId)
     {
-        var user = HttpContext.GetCurrentUser();
-        if (user is null) return Unauthorized(new { message = "A valid POS session is required." });
+        if (PricingScope(out var locationIds) is { } denied) return denied;
 
-        int[]? carried = null;
-        if (!PosRoleAuthorization.IsAdministrator(user))
-        {
-            var locationIds = user.LocationIds;
-            carried = await db.Stocks
-                .AsNoTracking()
-                .Where(s => locationIds.Contains(s.LocationId))
-                .Select(s => s.VariationId)
-                .Distinct()
-                .ToArrayAsync();
-        }
-
-        var changes = await _productCatalogService.GetPriceChangesAsync(productId, variationId, carried);
+        var changes = await _productCatalogService.GetPriceChangesAsync(productId, variationId, locationIds);
         return Ok(changes);
     }
 
@@ -188,5 +184,18 @@ public class ProductCatalogController : ControllerBase
     {
         var history = await _productCatalogService.GetPriceHistoryAsync(variationId);
         return Ok(history);
+    }
+
+    /// <summary>
+    /// The locations whose stock decides what the signed-in user may see: null for the owner (everything),
+    /// otherwise their assigned locations, which may be none. No session is refused, never widened.
+    /// </summary>
+    private IActionResult? PricingScope(out IReadOnlyCollection<int>? locationIds)
+    {
+        locationIds = null;
+        var user = HttpContext.GetCurrentUser();
+        if (user is null) return Unauthorized(new { message = "A valid POS session is required." });
+        if (!PosRoleAuthorization.IsAdministrator(user)) locationIds = user.LocationIds;
+        return null;
     }
 }

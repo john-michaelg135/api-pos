@@ -129,7 +129,7 @@ public class CashAuditPriceHistoryStockLossTests
         pos.Db.SaveChanges();
         var catalog = new ProductCatalogService(pos.Db, pos.Audit);
 
-        var history = await catalog.GetPriceChangesAsync(null, null, variationIds: [11]);
+        var history = await catalog.GetPriceChangesAsync(null, null, locationIds: [8]);
 
         Assert.Equal(11, Assert.Single(history).VariationId);
     }
