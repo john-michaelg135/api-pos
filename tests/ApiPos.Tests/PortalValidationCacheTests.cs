@@ -221,6 +221,11 @@ public class PortalValidationCacheTests
 
         Assert.True(outcome.Reached);
         Assert.Equal([expected], outcome.User!.PortalModules);
+
+        // Issue #70: once the Role is known and refusals are remembered, the smaller batch still picks the same Module.
+        var again = await Send(middleware, "/api-pos/locations/mine");
+        Assert.True(again.Reached);
+        Assert.Equal([expected], again.User!.PortalModules);
     }
 
     [Fact]
@@ -273,5 +278,148 @@ public class PortalValidationCacheTests
             "portal;dur=12.3;desc=\"cached\", db;dur=10.0;desc=\"2 queries\", app;dur=30.0",
             timings.Header(TimeSpan.FromMilliseconds(30)));
         Assert.Equal("app;dur=5.0", RequestTimings.Start(new DefaultHttpContext()).Header(TimeSpan.FromMilliseconds(5)));
+    }
+
+    // ---- Issue #70: stop flooding System Logs with "Denied a System request" ----
+
+    [Fact]
+    public async Task A_refusal_is_remembered_for_ten_minutes_and_a_grant_for_thirty_seconds()
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Granted = ["Sales Processing"] };
+        var middleware = Middleware(portal, clock);
+
+        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report")).Status);
+        Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached);
+
+        clock.Now += TimeSpan.FromSeconds(31);
+        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report")).Status);   // refusal still remembered
+        Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached);  // grant asked again
+        Assert.Equal(["Sales Reports", "Sales Processing", "Sales Processing"], portal.Asked.Select(a => a.Module));
+
+        portal.Granted = ["Sales Processing", "Sales Reports"]; // newly granted by an Administrator
+        clock.Now += TimeSpan.FromSeconds(570);
+        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report")).Reached);    // asked again after 10 min
+        Assert.Equal(4, portal.Asked.Count(a => a.Module is "Sales Reports" or "Sales Processing"));
+    }
+
+    [Fact]
+    public async Task A_new_sign_in_sees_a_new_grant_at_once()
+    {
+        var portal = new CountingPortal { Granted = [] };
+        var middleware = Middleware(portal);
+
+        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report", handle: "old")).Status);
+        portal.Granted = ["Sales Reports"];
+        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report", handle: "new")).Reached);
+    }
+
+    [Fact]
+    public void The_denial_window_defaults_to_ten_minutes_and_cannot_exceed_fifteen()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [PortalSessionMiddleware.DenialCacheSecondsSetting] = "3600",
+        }).Build();
+
+        Assert.Equal(900, PortalSessionMiddleware.DenialCacheSeconds(configuration));
+        Assert.Equal(600, PortalSessionMiddleware.DenialCacheSeconds(new ConfigurationBuilder().Build()));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task Failures_are_still_never_remembered_with_the_longer_window(HttpStatusCode failure)
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Granted = ["Sales Processing"], Fail = failure };
+        var middleware = Middleware(portal, clock);
+
+        await Send(middleware, "/api-pos/locations/mine");
+        var firstBatch = portal.Asked.Count;
+        await Send(middleware, "/api-pos/locations/mine");
+
+        Assert.Equal(6, firstBatch);
+        Assert.Equal(12, portal.Asked.Count);
+    }
+
+    [Fact]
+    public async Task An_any_of_route_skips_a_Module_remembered_as_refused()
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Role = "General Manager", Granted = ["Stock Management"] };
+        var middleware = Middleware(portal, clock);
+
+        Assert.True((await Send(middleware, "/api-pos/locations/mine")).Reached);
+        Assert.Equal(6, portal.Asked.Count); // first request after sign-in: one parallel batch, as before
+
+        clock.Now += TimeSpan.FromSeconds(31); // grant and Role expired, refusals still remembered
+        portal.Asked.Clear();
+        var again = await Send(middleware, "/api-pos/locations/mine");
+
+        Assert.True(again.Reached);
+        Assert.Equal(["Stock Management"], again.User!.PortalModules);
+        Assert.Equal(["Stock Management"], portal.Asked.Select(a => a.Module));
+    }
+
+    [Fact]
+    public async Task A_Cashier_is_never_asked_about_Modules_their_Role_cannot_use()
+    {
+        var portal = new CountingPortal { Role = "Cashier", Granted = ["Sales Processing", "Order Management"] };
+        var middleware = Middleware(portal);
+
+        Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached); // Role learned here
+        Assert.True((await Send(middleware, "/api-pos/locations/mine")).Reached);
+        Assert.True((await Send(middleware, "/api-pos/notifications/unread-count")).Reached);
+        Assert.Equal(403, (await Send(middleware, "/api-pos/dashboard/owner")).Status);
+        Assert.Equal(403, (await Send(middleware, "/api-pos/inventory/stock/1")).Status);
+
+        Assert.Equal(["Sales Processing", "Order Management"], portal.Asked.Select(a => a.Module));
+    }
+
+    [Fact]
+    public async Task A_General_Manager_on_Probe_is_never_asked_about_the_Dashboard_once_the_Role_is_known()
+    {
+        var portal = new CountingPortal { Role = "General Manager", Granted = ["Sales Reports"] };
+        var middleware = Middleware(portal);
+
+        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report")).Reached);
+        var probe = await Send(middleware, "/api-pos/probe/insights");
+
+        Assert.True(probe.Reached);
+        Assert.Equal(["Sales Reports"], probe.User!.PortalModules);
+        Assert.DoesNotContain(portal.Asked, a => a.Module == "Dashboard");
+    }
+
+    [Fact]
+    public async Task An_Admin_holding_everything_is_never_refused()
+    {
+        var portal = new CountingPortal
+        {
+            Role = "Admin",
+            Granted = ["Dashboard", "Sales Processing", "Order Management", "Product Management", "Stock Management", "Sales Reports", "Location Management"],
+        };
+        var middleware = Middleware(portal);
+
+        foreach (var path in new[] { "/api-pos/locations/mine", "/api-pos/dashboard/owner", "/api-pos/probe/insights", "/api-pos/notifications/unread-count" })
+            Assert.True((await Send(middleware, path)).Reached, path);
+    }
+
+    [Fact]
+    public async Task A_Role_change_is_picked_up_within_the_grant_window()
+    {
+        var clock = new ManualClock();
+        var portal = new CountingPortal { Role = "Cashier", Granted = ["Sales Processing"] };
+        var middleware = Middleware(portal, clock);
+
+        Assert.True((await Send(middleware, "/api-pos/order-entry/product-grid")).Reached);
+        portal.Role = "Manager"; // promoted at the Portal
+        portal.Granted = ["Sales Processing", "Sales Reports"];
+
+        Assert.Equal(403, (await Send(middleware, "/api-pos/analytics/sales-report")).Status); // still a Cashier here
+        Assert.DoesNotContain(portal.Asked, a => a.Module == "Sales Reports");                // and not asked, so not logged
+
+        clock.Now += TimeSpan.FromSeconds(31);
+        Assert.True((await Send(middleware, "/api-pos/analytics/sales-report")).Reached);
     }
 }

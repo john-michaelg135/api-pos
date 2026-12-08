@@ -62,10 +62,17 @@ public sealed class PortalSessionMiddleware
         GeneralManagerRole,
     };
 
-    /// <summary>How long a Portal answer is reused (issue #68). Same as web-pos page loads; capped so a revoked grant can't linger.</summary>
+    /// <summary>How long a Portal grant is reused (issue #68). Same as web-pos page loads; capped so a revoked grant can't linger.</summary>
     public const string CacheSecondsSetting = "PORTAL_VALIDATION_CACHE_SECONDS";
     private const int DefaultCacheSeconds = 30;
     private const int MaxCacheSeconds = 60;
+    /// <summary>
+    /// How long a Portal refusal is reused (issue #70). Every refusal is written to the Portal's System Logs, so
+    /// it is kept far longer than a grant; a longer "no" can only keep access closed longer. Same as web-pos.
+    /// </summary>
+    public const string DenialCacheSecondsSetting = "PORTAL_DENIAL_CACHE_SECONDS";
+    private const int DefaultDenialCacheSeconds = 600;
+    private const int MaxDenialCacheSeconds = 900;
 
     private readonly RequestDelegate _next;
     private readonly IHttpClientFactory _httpClientFactory;
@@ -84,13 +91,21 @@ public sealed class PortalSessionMiddleware
         _httpClientFactory = httpClientFactory;
         _configuration = configuration;
         _logger = logger;
-        _answers = new PortalAnswerCache<PortalAnswer>(TimeSpan.FromSeconds(CacheSeconds(configuration)), clock);
+        _answers = new PortalAnswerCache<PortalAnswer>(
+            TimeSpan.FromSeconds(CacheSeconds(configuration)),
+            TimeSpan.FromSeconds(DenialCacheSeconds(configuration)),
+            clock);
     }
 
     public static int CacheSeconds(IConfiguration configuration) =>
         int.TryParse(configuration[CacheSecondsSetting], out var seconds)
             ? Math.Clamp(seconds, 0, MaxCacheSeconds)
             : DefaultCacheSeconds;
+
+    public static int DenialCacheSeconds(IConfiguration configuration) =>
+        int.TryParse(configuration[DenialCacheSecondsSetting], out var seconds)
+            ? Math.Clamp(seconds, 0, MaxDenialCacheSeconds)
+            : DefaultDenialCacheSeconds;
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -168,6 +183,19 @@ public sealed class PortalSessionMiddleware
             : isProbeRequest
             ? [.. PosModules, LocationManagementModule, DashboardModule]
             : [requiredModule];
+
+        // Issue #70: every Portal refusal is logged as "Denied a System request", so only ask what could be
+        // granted. A Module still remembered as refused is dropped (it would have been skipped anyway), and once
+        // this session's Role is known (from a grant in the last 30 s) so are the Modules that Role can never
+        // use (they would have been rejected after the answer). The Module chosen is the same; the batch is smaller.
+        var knownRole = _answers.RememberedRole(handle);
+        var roleExcludedAll = knownRole is not null && modulesToValidate.All(m => !RoleMayUseModule(knownRole, m));
+        modulesToValidate =
+        [
+            .. modulesToValidate.Where(module =>
+                (knownRole is null || RoleMayUseModule(knownRole, module)) &&
+                !_answers.IsRememberedDenial(handle, module)),
+        ];
         PortalValidationResponse? validation = null;
         var validatedModule = string.Empty;
         var grantedModules = new List<string>();
@@ -183,7 +211,12 @@ public sealed class PortalSessionMiddleware
                 handle,
                 module,
                 () => AskPortalAsync(client, portalUrl, systemName, secret, handle, module),
-                answer => answer.Decision is PortalDecision.Allowed or PortalDecision.Denied,
+                answer => answer.Decision switch
+                {
+                    PortalDecision.Allowed => PortalAnswerKind.Grant,
+                    PortalDecision.Denied => PortalAnswerKind.Denial,
+                    _ => PortalAnswerKind.Forget,
+                },
                 context.RequestAborted)));
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -193,6 +226,13 @@ public sealed class PortalSessionMiddleware
         RequestTimings.For(context)?.RecordPortal(
             System.Diagnostics.Stopwatch.GetElapsedTime(portalStarted),
             answers.All(a => a.FromCache));
+
+        // A grant fresh from the Portal tells the Role for the next requests (kept for the grant window only).
+        foreach (var (answer, fromCache) in answers)
+        {
+            if (!fromCache && answer.Decision == PortalDecision.Allowed && answer.Validation?.Staff?.Role is { } freshRole)
+                _answers.RememberRole(handle, freshRole);
+        }
 
         for (var i = 0; i < modulesToValidate.Length; i++)
         {
@@ -243,7 +283,11 @@ public sealed class PortalSessionMiddleware
             await WriteErrorAsync(
                 context,
                 StatusCodes.Status403Forbidden,
-                "You do not have access to a POS module.");
+                anyOfModules
+                    ? "You do not have access to a POS module."
+                    : roleExcludedAll
+                    ? "Your POS role does not allow access to this module."
+                    : $"You do not have access to {requiredModule}.");
             return;
         }
 
