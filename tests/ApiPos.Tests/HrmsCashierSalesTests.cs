@@ -238,7 +238,7 @@ public class HrmsCashierSalesTests
     public async Task The_controller_rejects_bad_dates(string? from, string? to)
     {
         using var pos = Seeded();
-        var controller = new HrmsIntegrationController(new HrmsCashierSalesService(pos.Db))
+        var controller = new HrmsIntegrationController(new HrmsCashierSalesService(pos.Db), new HrmsBranchListService(pos.Db))
         {
             ControllerContext = new ControllerContext { HttpContext = HrmsContext() },
         };
@@ -251,7 +251,7 @@ public class HrmsCashierSalesTests
         using var pos = Seeded();
         var http = new DefaultHttpContext();
         http.Items["CurrentUser"] = PosHarness.Staff("portal-user-42", "Mira Reyes", "Manager", 8);
-        var controller = new HrmsIntegrationController(new HrmsCashierSalesService(pos.Db))
+        var controller = new HrmsIntegrationController(new HrmsCashierSalesService(pos.Db), new HrmsBranchListService(pos.Db))
         {
             ControllerContext = new ControllerContext { HttpContext = http },
         };

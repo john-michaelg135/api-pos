@@ -14,6 +14,7 @@ public static class HrmsServiceAuth
     public const string KeySetting = "HRMS_SERVICE_KEY";
     public const string ServiceRole = "HRMS Service";
     public const string CashierSalesPath = "/api-pos/integrations/hrms/cashier-sales";
+    public const string BranchesPath = "/api-pos/integrations/hrms/branches";
 
     // A short shared secret is guessable; refuse to use one.
     private const int MinimumKeyLength = 32;

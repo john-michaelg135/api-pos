@@ -80,9 +80,17 @@ services:
       - key: SCMS_SERVICE_KEY
         sync: false
       # Shared secret HRMS sends as "Authorization: Bearer <key>" on
-      # GET /api-pos/integrations/hrms/cashier-sales. Those routes take only this key.
+      # GET /api-pos/integrations/hrms/cashier-sales and .../branches. Those routes take only this key.
       # At least 32 characters; give the same value to the HRMS team. Unset = off.
       - key: HRMS_SERVICE_KEY
+        sync: false
+      # HRMS base address (no path). POS calls {HRMS_API_BASE_URL}/api/pos/branches/changed
+      # when a store or bazaar is added, renamed, retyped, closed or reopened (HRMS-BRANCH-SYNC.md).
+      - key: HRMS_API_BASE_URL
+        sync: false
+      # Key POS sends to HRMS as "Authorization: Bearer <key>" on that call; HRMS's POS_SYNC_KEY.
+      # At least 32 characters. Unset (or no HRMS_API_BASE_URL) = nothing is sent.
+      - key: HRMS_API_KEY
         sync: false
 
       # ── Audit logs (shared API gateway, "pos" Caller) ──
