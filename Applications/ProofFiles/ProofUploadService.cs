@@ -165,15 +165,13 @@ public sealed class ProofUploadService : IProofUploadService
             throw new ProofUploadException(StatusCodes.Status503ServiceUnavailable, Unavailable);
         }
 
-        var metadataMatches = confirmed.Id == upload.FileId &&
-            confirmed.Status == FileStorageValues.Active &&
-            confirmed.Visibility == FileStorageValues.Private &&
-            confirmed.RetentionType == FileStorageValues.Temporary &&
-            confirmed.ExpiresAt is { } expiresAt && expiresAt > now &&
-            string.Equals(confirmed.ContentType, upload.ContentType, StringComparison.OrdinalIgnoreCase) &&
-            confirmed.Size == upload.Size;
-        if (!metadataMatches)
+        var mismatches = MetadataMismatches(confirmed, upload, now);
+        if (mismatches.Count > 0)
+        {
+            _logger.LogWarning("Proof upload {FileId} for order {OrderId} ({Kind}): storage confirm response did not match: {Mismatches}.",
+                upload.FileId, upload.OrderId, upload.Kind, string.Join("; ", mismatches));
             await RejectAsync(upload, "metadata_mismatch", Mismatch, cancellationToken);
+        }
 
         // Read the original back and check the real bytes, not just what storage was told.
         byte[] bytes;
@@ -321,6 +319,35 @@ public sealed class ProofUploadService : IProofUploadService
                 $"{message} The rejected upload could not be removed yet; it will expire on its own.", cleanupFailed: true);
         }
         throw new ProofUploadException(StatusCodes.Status422UnprocessableEntity, message);
+    }
+
+    /// <summary>
+    /// Each way storage's confirm response differs from the pending reference, as
+    /// "field: expected X, got Y". Empty when it matches. Values are ids, enum strings,
+    /// timestamps and sizes only, safe to log.
+    /// </summary>
+    public static IReadOnlyList<string> MetadataMismatches(StoredFile confirmed, ProofReference upload, DateTimeOffset now)
+    {
+        var found = new List<string>();
+        if (confirmed.Id != upload.FileId)
+            found.Add($"id: expected {upload.FileId:D}, got {confirmed.Id:D}");
+        if (confirmed.Status != FileStorageValues.Active)
+            found.Add($"status: expected '{FileStorageValues.Active}', got {Show(confirmed.Status)}");
+        if (confirmed.Visibility != FileStorageValues.Private)
+            found.Add($"visibility: expected '{FileStorageValues.Private}', got {Show(confirmed.Visibility)}");
+        if (confirmed.RetentionType != FileStorageValues.Temporary)
+            found.Add($"retentionType: expected '{FileStorageValues.Temporary}', got {Show(confirmed.RetentionType)}");
+        if (confirmed.ExpiresAt is not { } expiresAt)
+            found.Add("expiresAt: expected a future time, got none");
+        else if (expiresAt <= now)
+            found.Add($"expiresAt: expected after {now:O}, got {expiresAt:O}");
+        if (!string.Equals(confirmed.ContentType, upload.ContentType, StringComparison.OrdinalIgnoreCase))
+            found.Add($"contentType: expected '{upload.ContentType}', got {Show(confirmed.ContentType)}");
+        if (confirmed.Size != upload.Size)
+            found.Add($"size: expected {upload.Size}, got {confirmed.Size}");
+        return found;
+
+        static string Show(string? value) => value is null ? "null" : $"'{(value.Length > 40 ? value[..40] + "…" : value)}'";
     }
 
     public const int MaxAttemptIdLength = 64;
