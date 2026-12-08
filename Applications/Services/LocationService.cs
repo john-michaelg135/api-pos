@@ -26,6 +26,7 @@ public class LocationService : ILocationService
         {
             LocationName = dto.LocationName,
             LocationType = dto.LocationType,
+            AllowMultipleEmployees = dto.AllowMultipleEmployees ?? IsBazaar(dto.LocationType),
             IsActive = true,
             CreatedAt = DateTime.UtcNow
         };
@@ -51,18 +52,35 @@ public class LocationService : ILocationService
         return locations.Select(MapToResponse).ToList();
     }
 
-    public async Task<LocationResponseDto?> UpdateLocationAsync(int locationId, UpdateLocationDto dto)
+    public async Task<LocationResponseDto?> UpdateLocationAsync(int locationId, UpdateLocationDto dto,
+        IReadOnlyDictionary<string, PortalPosUser>? staff = null)
     {
+        // Held until the save, so an assignment can't slip in between the roster check and turning the option off.
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync() : null;
+        await LockLocationAsync(locationId);
+
         var location = await _db.Locations.FindAsync(locationId);
         if (location == null) return null;
 
         var changed = new List<string>();
+        if (dto.AllowMultipleEmployees.HasValue && dto.AllowMultipleEmployees.Value != location.AllowMultipleEmployees)
+        {
+            if (!dto.AllowMultipleEmployees.Value)
+            {
+                // Nothing is saved while the roster still has two employees in one role.
+                var conflicts = await RosterConflictsAsync(locationId, staff ?? new Dictionary<string, PortalPosUser>(), adding: null);
+                if (conflicts.Count > 0) throw new RosterLimitException(location.LocationName, conflicts, disabling: true);
+            }
+            location.AllowMultipleEmployees = dto.AllowMultipleEmployees.Value;
+            changed.Add("allow multiple employees");
+        }
         if (dto.LocationName != null && dto.LocationName != location.LocationName) { location.LocationName = dto.LocationName; changed.Add("name"); }
         if (dto.LocationType != null && !Equals(dto.LocationType, location.LocationType)) { location.LocationType = dto.LocationType; changed.Add("type"); }
         if (dto.IsActive.HasValue && dto.IsActive.Value != location.IsActive) { location.IsActive = dto.IsActive.Value; changed.Add("active"); }
 
         _db.Locations.Update(location);
         await _db.SaveChangesAsync();
+        if (tx != null) await tx.CommitAsync();
 
         // An edit has no saved revision, so each submission is its own occurrence.
         if (changed.Count > 0)
@@ -109,8 +127,13 @@ public class LocationService : ILocationService
         return location is null ? null : MapToResponse(location);
     }
 
-    public async Task<UserLocationResponseDto> AssignUserLocationAsync(AssignUserLocationDto dto, string? staffDisplayName = null)
+    public async Task<UserLocationResponseDto> AssignUserLocationAsync(AssignUserLocationDto dto, string? staffDisplayName = null,
+        IReadOnlyDictionary<string, PortalPosUser>? staff = null)
     {
+        // Two simultaneous assignments to one branch take turns, so both can't pass the roster check.
+        await using var tx = _db.Database.IsRelational() ? await _db.Database.BeginTransactionAsync() : null;
+        await LockLocationAsync(dto.LocationId);
+
         var location = await _db.Locations.FindAsync(dto.LocationId)
             ?? throw new InvalidOperationException("Location not found.");
 
@@ -128,6 +151,7 @@ public class LocationService : ILocationService
             _db.PosUserLocations.RemoveRange(others);
             existing.IsPrimary = dto.IsPrimary;
             await _db.SaveChangesAsync();
+            if (tx != null) await tx.CommitAsync();
             existing.Location = location;
 
             // Re-saving the same assignment changes nothing and records nothing.
@@ -138,6 +162,14 @@ public class LocationService : ILocationService
                     operationId: null, previousLocationId: others.FirstOrDefault()?.LocationId);
             }
             return MapToUserLocationResponse(existing);
+        }
+
+        // A branch without "Allow multiple employees" takes one employee per role. Other employees'
+        // assignments are never touched: the new one is refused instead.
+        if (!location.AllowMultipleEmployees)
+        {
+            var conflicts = await RosterConflictsAsync(location.LocationId, staff ?? new Dictionary<string, PortalPosUser>(), adding: dto.AuthUserId);
+            if (conflicts.Count > 0) throw new RosterLimitException(location.LocationName, conflicts, disabling: false);
         }
 
         var previous = userAssignments.FirstOrDefault();
@@ -153,6 +185,7 @@ public class LocationService : ILocationService
 
         await _db.PosUserLocations.AddAsync(assignment);
         await _db.SaveChangesAsync();
+        if (tx != null) await tx.CommitAsync();
 
         assignment.Location = location;
         if (previous is null)
@@ -196,6 +229,55 @@ public class LocationService : ILocationService
             Metadata = new Dictionary<string, object?> { ["operation"] = "assignment_removed", ["location_id"] = locationId },
         });
         return true;
+    }
+
+    private static bool IsBazaar(string? locationType) =>
+        string.Equals(locationType?.Trim(), "Bazaar", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Row lock on the branch for the rest of the transaction (PostgreSQL only).</summary>
+    private async Task LockLocationAsync(int locationId)
+    {
+        if (!_db.Database.IsRelational()) return;
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM public.\"Locations\" WHERE \"LocationId\" = {locationId} FOR UPDATE");
+    }
+
+    /// <summary>
+    /// Roles held by more than one employee at the branch. With <paramref name="adding"/>, counts that
+    /// employee in as well and only reports their role. Employees whose role the Portal doesn't return
+    /// (deactivated, or no longer POS users) aren't counted.
+    /// </summary>
+    private async Task<List<RosterConflictDto>> RosterConflictsAsync(int locationId,
+        IReadOnlyDictionary<string, PortalPosUser> staff, string? adding)
+    {
+        var roster = await _db.PosUserLocations.AsNoTracking()
+            .Where(ul => ul.LocationId == locationId)
+            .Select(ul => new { ul.Id, ul.AuthUserId })
+            .ToListAsync();
+        var members = roster.Select(r => (r.Id, r.AuthUserId)).ToList();
+        if (adding != null && members.All(m => m.AuthUserId != adding)) members.Add((0, adding));
+
+        string? RoleOf(string id) => staff.TryGetValue(id, out var u) && !string.IsNullOrWhiteSpace(u.Role) ? u.Role.Trim() : null;
+        string NameOf(string id) => staff.TryGetValue(id, out var u)
+            ? ($"{u.FirstName} {u.LastName}".Trim() is { Length: > 0 } full ? full : u.Username)
+            : id;
+
+        var addingRole = adding is null ? null : RoleOf(adding);
+        if (adding != null && addingRole is null) return [];
+
+        return members
+            .Select(m => (m.Id, m.AuthUserId, Role: RoleOf(m.AuthUserId)))
+            .Where(m => m.Role != null && (addingRole is null || string.Equals(m.Role, addingRole, StringComparison.OrdinalIgnoreCase)))
+            .GroupBy(m => m.Role!, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => new RosterConflictDto
+            {
+                Role = g.First().Role!,
+                Employees = g.Where(m => m.AuthUserId != adding)
+                    .Select(m => new RosterEmployeeDto { AssignmentId = m.Id, AuthUserId = m.AuthUserId, Name = NameOf(m.AuthUserId) })
+                    .ToList(),
+            })
+            .ToList();
     }
 
     private Task RecordAsync(string action, AuditTarget target, Func<string, string> describe, DateTime occurredAt,
@@ -248,6 +330,7 @@ public class LocationService : ILocationService
             LocationName = location.LocationName,
             LocationType = location.LocationType,
             IsActive = location.IsActive,
+            AllowMultipleEmployees = location.AllowMultipleEmployees,
             CreatedAt = location.CreatedAt
         };
     }

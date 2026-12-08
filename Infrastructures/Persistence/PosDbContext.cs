@@ -93,6 +93,7 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.LocationName).IsRequired().HasMaxLength(100);
             entity.Property(e => e.LocationType).IsRequired().HasMaxLength(20);
             entity.Property(e => e.IsActive).IsRequired().HasDefaultValue(true);
+            entity.Property(e => e.AllowMultipleEmployees).IsRequired().HasDefaultValue(false);
             entity.Property(e => e.CreatedAt).IsRequired().HasDefaultValueSql("CURRENT_TIMESTAMP");
 
             entity.HasMany(e => e.Orders)

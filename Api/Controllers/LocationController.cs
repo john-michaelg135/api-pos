@@ -36,6 +36,20 @@ public class LocationController : ControllerBase
         Response.Headers[ScmsSyncHeader] = result.Success ? "ok" : "failed";
     }
 
+    // Everyone with POS access, by Portal user id; their roles decide the one-per-role limit.
+    private async Task<IReadOnlyDictionary<string, PortalPosUser>> StaffByIdAsync()
+    {
+        var staff = await _portalUserDirectory.ListEligiblePosUsersAsync(HttpContext.RequestAborted);
+        return staff.GroupBy(user => user.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+    }
+
+    private ObjectResult DirectoryUnavailable() =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new
+        {
+            message = "The read-only Enterprise Portal staff directory is not configured for api-pos.",
+        });
+
     // GET api-pos/locations
     [HttpGet]
     [ProducesResponseType(typeof(List<LocationResponseDto>), StatusCodes.Status200OK)]
@@ -76,10 +90,23 @@ public class LocationController : ControllerBase
     {
         if (dto == null) return BadRequest("Update data is required.");
 
-        var location = await _locationService.UpdateLocationAsync(locationId, dto);
-        if (location == null) return NotFound("Location not found.");
-        await PushBranchesToScmsAsync();
-        return Ok(location);
+        try
+        {
+            // Turning "Allow multiple employees" off checks the roster's roles, which the Portal owns.
+            var staff = dto.AllowMultipleEmployees == false ? await StaffByIdAsync() : null;
+            var location = await _locationService.UpdateLocationAsync(locationId, dto, staff);
+            if (location == null) return NotFound("Location not found.");
+            await PushBranchesToScmsAsync();
+            return Ok(location);
+        }
+        catch (PortalDirectoryNotConfiguredException)
+        {
+            return DirectoryUnavailable();
+        }
+        catch (RosterLimitException ex)
+        {
+            return Conflict(new { message = ex.Message, conflicts = ex.Conflicts });
+        }
     }
 
     // POST api-pos/locations/sync-to-scms
@@ -185,6 +212,7 @@ public class LocationController : ControllerBase
     [HttpPost("user-locations")]
     [ProducesResponseType(typeof(UserLocationResponseDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> AssignUserLocation([FromBody] AssignUserLocationDto dto)
     {
         if (dto == null) return BadRequest("Assignment data is required.");
@@ -217,7 +245,7 @@ public class LocationController : ControllerBase
             dto.IsPrimary = true;
             var staffName = $"{targetUser.FirstName} {targetUser.LastName}".Trim();
             var assignment = await _locationService.AssignUserLocationAsync(
-                dto, string.IsNullOrWhiteSpace(staffName) ? targetUser.Username : staffName);
+                dto, string.IsNullOrWhiteSpace(staffName) ? targetUser.Username : staffName, await StaffByIdAsync());
             return CreatedAtAction(nameof(GetUserLocations), new { authUserId = dto.AuthUserId }, assignment);
         }
         catch (PortalDirectoryNotConfiguredException)
@@ -228,6 +256,10 @@ public class LocationController : ControllerBase
             });
         }
 
+        catch (RosterLimitException ex)
+        {
+            return Conflict(new { message = ex.Message, conflicts = ex.Conflicts });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(ex.Message);

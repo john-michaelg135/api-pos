@@ -79,3 +79,20 @@ Nothing here is corrected automatically. For each row the queries return:
    member's own account confirm where the sale was made. Leave `SubmittedBy` unchanged.
 4. Never change a physical count. The Money Audit recomputes expected cash and variance from payments, so a
    corrected order or a removed duplicate shows up after a refresh.
+
+## Several employees at one branch (issue #72)
+
+Each branch has an **Allow multiple employees** setting (`Locations.AllowMultipleEmployees`). Bazaars start with
+it on and other new branches start with it off. When it is off, the branch takes **one employee per role**, using
+the role the Enterprise Portal reports. A second cashier, for example, is refused with a 409 that names the
+employee already assigned, and nobody else's assignment changes. Turning the setting off is refused with the
+same kind of 409 while two employees share a role. Both checks hold a row lock on the branch, so simultaneous
+requests take turns. Migration `AllowMultipleEmployeesPerLocation` turns the setting on for every bazaar and for
+any other branch that already has more than one employee. Roles live in the Portal, so that branch keeps its
+roster, and a general manager can turn the setting off later if the roster allows it.
+
+Everyone at the branch sells into its one shift. `GET api-pos/starting-cash/{id}/sales` lists every payment the
+shift counts, oldest first, with the receipt, time, amount, payment method and **Rung up by** (from
+`Orders.SubmittedBy` → `PosStaffUsers`, so a later transfer doesn't change it). A sale with no recorded operator
+shows **Unknown employee** and still counts. The list reads the same rows as the shift totals, so each payment is
+counted once in both.
