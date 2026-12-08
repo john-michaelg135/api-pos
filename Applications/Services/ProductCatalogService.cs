@@ -5,6 +5,7 @@ using Api.Middlewares;
 using Domains.Entities;
 using Infrastructures.Persistence;
 using Microsoft.EntityFrameworkCore;
+using System.Linq.Expressions;
 
 namespace Applications.Services;
 
@@ -87,6 +88,83 @@ public class ProductCatalogService : IProductCatalogService
 
         return products.Select(MapToProductResponse).ToList();
     }
+
+    /// <summary>
+    /// The Pricing screen's first read (issue #81). With <paramref name="locationIds"/> set, only the
+    /// variations stocked at one of those locations (and their products) come back, once each however
+    /// many of the branches carry them; an empty list gives nothing. Null means the whole catalog.
+    /// Two queries: the rows, then the price-change count; no stock rows or history are sent.
+    /// </summary>
+    public async Task<PricingCatalogDto> GetPricingAsync(IReadOnlyCollection<int>? locationIds) =>
+        new()
+        {
+            Products = await PricingRows(locationIds).ToListAsync(),
+            PriceChanges = await PriceChangeRows(locationIds).CountAsync(),
+        };
+
+    /// <summary>The products (by name) and their carried variations (by id), each with its active price.</summary>
+    public IQueryable<ProductResponseDto> PricingRows(IReadOnlyCollection<int>? locationIds)
+    {
+        var carried = CarriedAt(locationIds);
+        var query = _db.Products.AsNoTracking();
+        if (locationIds is not null) query = query.Where(p => p.Variations.AsQueryable().Any(carried));
+
+        return query
+            .OrderBy(p => p.ProductName)
+            .ThenBy(p => p.ProductId)
+            .Select(p => new ProductResponseDto
+            {
+                ProductId = p.ProductId,
+                ProductName = p.ProductName,
+                ProductCategory = p.ProductCategory,
+                ProductDescription = p.ProductDescription,
+                ProductImage = p.PosImage ?? p.ProductImage,
+                IsActive = p.IsActive,
+                Variations = p.Variations.AsQueryable()
+                    .Where(carried)
+                    .OrderBy(v => v.VariationId)
+                    .Select(v => new VariationResponseDto
+                    {
+                        VariationId = v.VariationId,
+                        VariationName = v.VariationName,
+                        IsActive = v.IsActive,
+                        CurrentPrice = v.ProductPrices.Where(pp => pp.IsActive).Select(pp => (decimal?)pp.Price).FirstOrDefault(),
+                    })
+                    .ToList(),
+            });
+    }
+
+    /// <summary>
+    /// The rows Price History shows with an old price: every saved price above ₱0 that has an earlier
+    /// one for the same variation, in the timeline order <see cref="GetPriceChangesAsync"/> uses.
+    /// </summary>
+    public IQueryable<ProductPrice> PriceChangeRows(IReadOnlyCollection<int>? locationIds)
+    {
+        // The earlier price is of the same variation, so it needs no scope of its own.
+        var earlierPrices = _db.ProductPrices.Where(pp => pp.Price > 0);
+        return ScopedPrices(locationIds).Where(pp => earlierPrices.Any(earlier =>
+            earlier.VariationId == pp.VariationId &&
+            (earlier.EffectiveFrom < pp.EffectiveFrom ||
+             (earlier.EffectiveFrom == pp.EffectiveFrom && earlier.PriceId < pp.PriceId))));
+    }
+
+    /// <summary>Real (above ₱0) saved prices of the variations stocked at one of the locations (all when null).</summary>
+    private IQueryable<ProductPrice> ScopedPrices(IReadOnlyCollection<int>? locationIds)
+    {
+        var prices = _db.ProductPrices.AsNoTracking().Where(pp => pp.Price > 0);
+        return locationIds is null
+            ? prices
+            : prices.Where(pp => _db.Stocks.Any(s => s.VariationId == pp.VariationId && locationIds.Contains(s.LocationId)));
+    }
+
+    /// <summary>
+    /// Variations with a stock record at one of the locations; null locations match every variation.
+    /// Read in the same query as what it filters, so a scope can only narrow the result.
+    /// </summary>
+    private Expression<Func<ProductVariation, bool>> CarriedAt(IReadOnlyCollection<int>? locationIds) =>
+        locationIds is null
+            ? v => true
+            : v => _db.Stocks.Any(s => s.VariationId == v.VariationId && locationIds.Contains(s.LocationId));
 
     public async Task<ProductResponseDto?> GetProductByIdAsync(int productId)
     {
@@ -315,18 +393,17 @@ public class ProductCatalogService : IProductCatalogService
     /// <summary>
     /// Every price each variation has had, from the saved price rows (a price change keeps the old
     /// row and adds a new one). ₱0 placeholders for unpriced variations are left out. Newest first.
+    /// With <paramref name="locationIds"/> set, only variations stocked at one of those locations.
+    /// The filters pick whole variations, so each row's previous price comes from its full timeline.
     /// </summary>
     public async Task<List<PriceChangeDto>> GetPriceChangesAsync(
         int? productId,
         int? variationId,
-        IReadOnlyCollection<int>? variationIds = null)
+        IReadOnlyCollection<int>? locationIds = null)
     {
-        var query = _db.ProductPrices
-            .AsNoTracking()
-            .Where(pp => pp.Price > 0);
+        var query = ScopedPrices(locationIds);
         if (variationId.HasValue) query = query.Where(pp => pp.VariationId == variationId.Value);
         if (productId.HasValue) query = query.Where(pp => pp.ProductVariation.ProductId == productId.Value);
-        if (variationIds is not null) query = query.Where(pp => variationIds.Contains(pp.VariationId));
 
         var rows = await query
             .Select(pp => new
