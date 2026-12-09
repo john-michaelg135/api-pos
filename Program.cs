@@ -472,6 +472,9 @@ if (app.Environment.IsDevelopment())
 // SERVER_TIMING_ENABLED=false turns it off.
 if (serverTimingEnabled) app.UseMiddleware<ServerTimingMiddleware>();
 
+// Issue #94: POS reads are never kept by a browser, proxy or CDN (web-pos keeps its own short, in-memory copy).
+app.UseMiddleware<PrivateNoStoreMiddleware>();
+
 app.UseResponseCompression();
 
 // ── Global error surfacing ──
