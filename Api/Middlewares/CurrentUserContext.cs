@@ -136,6 +136,12 @@ public static class HttpContextExtensions
             }
         }
 
+        // Issue #92: a request asks for its user several times (the location check, the allowed-branch list, the
+        // service). The branch assignments are read once per request and user object, not on every call; a
+        // middleware that puts a different user in Items gets its own read.
+        if (user != null && context.Items.TryGetValue(LocationsResolvedKey, out var resolvedFor) && ReferenceEquals(resolvedFor, user))
+            return user;
+
         if (user != null)
         {
             var portalDb = context.RequestServices.GetService<PosDbContext>();
@@ -196,10 +202,13 @@ public static class HttpContextExtensions
             }
 
             context.Items["CurrentUser"] = user;
+            context.Items[LocationsResolvedKey] = user;
         }
 
         return user;
     }
+
+    private const string LocationsResolvedKey = "CurrentUser.LocationsResolvedFor";
 }
 
 /// <summary>
