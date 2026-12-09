@@ -39,7 +39,7 @@ public partial class AnalyticsService
 
         var day = date ?? ManilaDate(DateTime.UtcNow);
         var (from, to) = ManilaDay(day);
-        var facts = await LoadSalesFactsAsync(branch, from, to);
+        var facts = await LoadSalesFactsAsync(branch, from, to, cancellationToken);
         var saleFacts = facts.Where(f => !f.IsLoss).ToList();
         var totals = Totals(facts);
 
@@ -73,7 +73,7 @@ public partial class AnalyticsService
     public async Task<ProductPerformanceReportDto> GetProductPerformanceAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken = default)
     {
         Authorize(ReportAccess.ProductPerformance, filter.LocationId);
-        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo);
+        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo, cancellationToken);
         var report = new ProductPerformanceReportDto
         {
             Scope = await ScopeAsync(ReportAccess.ProductPerformance, "Product Performance", filter.DateFrom, filter.DateTo, filter.LocationId),
@@ -190,7 +190,7 @@ public partial class AnalyticsService
             .Select(s => new { s.LocationId, s.VariationId, s.Quantity, s.MinThreshold })
             .ToListAsync(cancellationToken);
 
-        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo);
+        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo, cancellationToken);
 
         // Stock movements in the period, by kind. Losses come from the loss facts (as in the Sales Summary),
         // so a transfer or a delivery can never show up as shrinkage.
@@ -325,7 +325,7 @@ public partial class AnalyticsService
     public async Task<EmployeePerformanceReportDto> GetEmployeePerformanceAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken = default)
     {
         Authorize(ReportAccess.EmployeePerformance, filter.LocationId);
-        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo);
+        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo, cancellationToken);
         var (rows, unattributed) = await EmployeeRowsAsync(facts, filter.LocationId, filter.DateFrom, filter.DateTo, cancellationToken);
         var report = new EmployeePerformanceReportDto
         {
@@ -490,7 +490,7 @@ public partial class AnalyticsService
         var scoped = ScopeToLocations(_db.Orders.AsNoTracking(), locationId);
 
         // Discounts (Senior Citizen / PWD), on the day of the sale, from the same facts as the Sales Summary.
-        var facts = await LoadSalesFactsAsync(locationId, from, to);
+        var facts = await LoadSalesFactsAsync(locationId, from, to, cancellationToken);
         var discounted = facts.Where(f => f.Discount != 0 && f.OrderId.HasValue)
             .GroupBy(f => f.OrderId!.Value)
             .ToList();
@@ -718,6 +718,15 @@ public partial class AnalyticsService
 
     public async Task<RetailOverviewReportDto> GetRetailOverviewAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken = default)
     {
+        // Its sections reuse the specialized reports, which ask for the same period's sales: read it once.
+        var outer = _factsRead;
+        _factsRead ??= new();
+        try { return await BuildRetailOverviewAsync(filter, cancellationToken); }
+        finally { _factsRead = outer; }
+    }
+
+    private async Task<RetailOverviewReportDto> BuildRetailOverviewAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken)
+    {
         // Turned off for now (slow to build): refused before any figure is read.
         if (!_settings.RetailOverviewEnabled)
             throw new ReportAccessException(503, "The Retail Overview is turned off for now. Open the other reports instead.");
@@ -725,8 +734,8 @@ public partial class AnalyticsService
         var scope = new AnalyticsFilterDto { DateFrom = filter.DateFrom, DateTo = filter.DateTo, LocationId = filter.LocationId };
 
         // Each section is the specialized report's own figures, so a drill-down reproduces them.
-        var summary = await GetSalesReportAsync(scope);
-        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo);
+        var summary = await GetSalesReportAsync(scope, cancellationToken);
+        var facts = await LoadSalesFactsAsync(filter.LocationId, filter.DateFrom, filter.DateTo, cancellationToken);
         var products = await GetProductPerformanceAsync(scope, cancellationToken);
         var inventory = await GetInventoryAsync(scope, cancellationToken);
         var exceptions = await GetExceptionsAsync(scope, null, null, cancellationToken);

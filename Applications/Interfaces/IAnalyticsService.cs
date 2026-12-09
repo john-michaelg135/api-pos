@@ -5,7 +5,7 @@ namespace Applications.Interfaces;
 public interface IAnalyticsService
 {
     // Company sales report: summary vs previous period plus breakdowns
-    Task<SalesReportDto> GetSalesReportAsync(AnalyticsFilterDto filter);
+    Task<SalesReportDto> GetSalesReportAsync(AnalyticsFilterDto filter, CancellationToken cancellationToken = default);
 
     // The Sales Report's figures for the owner's dashboard: totals, per branch and channel,
     // top products, and refund requests still pending at `to` (both ends inclusive).
