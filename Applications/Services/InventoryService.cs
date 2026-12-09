@@ -153,6 +153,7 @@ private readonly IAuditLogService _auditLogService;
             LocationId = stock.LocationId,
             LocationName = location.LocationName,
             Quantity = stock.Quantity,
+            LowStockThreshold = LowStockThreshold.For(stock.MinThreshold),
             UpdatedAt = stock.UpdatedAt
         };
 
@@ -326,6 +327,7 @@ private readonly IAuditLogService _auditLogService;
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
             Quantity = s.Quantity,
+            LowStockThreshold = LowStockThreshold.For(s.MinThreshold),
             UpdatedAt = s.UpdatedAt
         }).ToList();
     }
@@ -363,6 +365,7 @@ private readonly IAuditLogService _auditLogService;
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
             Quantity = s.Quantity,
+            LowStockThreshold = LowStockThreshold.For(s.MinThreshold),
             UpdatedAt = s.UpdatedAt
         }).ToList();
     }
@@ -401,6 +404,7 @@ private readonly IAuditLogService _auditLogService;
                 s.LocationId,
                 LocationName = s.Location!.LocationName,
                 s.Quantity,
+                s.MinThreshold,
                 s.UpdatedAt,
             })
             .ToListAsync();
@@ -415,6 +419,7 @@ private readonly IAuditLogService _auditLogService;
             LocationId = s.LocationId,
             LocationName = s.LocationName ?? string.Empty,
             Quantity = s.Quantity,
+            LowStockThreshold = LowStockThreshold.For(s.MinThreshold),
             UpdatedAt = s.UpdatedAt
         }).ToList();
     }
@@ -434,11 +439,12 @@ private readonly IAuditLogService _auditLogService;
             query = query.Where(s => s.LocationId == locationId);
         }
 
+        var defaultLevel = LowStockThreshold.Default;
         var lowStocks = await query
             .Include(s => s.Variation)
                 .ThenInclude(v => v!.Product)
             .Include(s => s.Location)
-            .Where(s => s.MinThreshold > 0 && s.Quantity < s.MinThreshold)
+            .Where(s => s.MinThreshold > 0 ? s.Quantity < s.MinThreshold : defaultLevel > 0 && s.Quantity < defaultLevel)
             .OrderBy(s => s.Variation!.Product!.ProductName)
             .ToListAsync();
 
@@ -451,7 +457,7 @@ private readonly IAuditLogService _auditLogService;
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
             Quantity = s.Quantity,
-            MinThreshold = s.MinThreshold
+            MinThreshold = LowStockThreshold.For(s.MinThreshold)
         }).ToList();
     }
 

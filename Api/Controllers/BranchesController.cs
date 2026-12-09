@@ -3,6 +3,7 @@ using Api.Contracts.Scms;
 using Infrastructures.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Api.Middlewares;
+using Applications.Services;
 
 namespace Api.Controllers;
 
@@ -81,8 +82,8 @@ public class BranchesController : ControllerBase
                 ProductId = s.Variation?.ProductId.ToString() ?? "N/A",
                 ProductName = s.Variation?.Product?.ProductName ?? "Unknown",
                 AvailableStocks = s.Quantity,
-                MinimumStockLevel = s.MinThreshold,
-                StockStatus = s.Quantity <= s.MinThreshold ? "Low Stock" : "Normal"
+                MinimumStockLevel = LowStockThreshold.For(s.MinThreshold),
+                StockStatus = LowStockThreshold.IsLow(s.Quantity, s.MinThreshold) ? "Low Stock" : "Normal"
             }).ToList()
         };
 

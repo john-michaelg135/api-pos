@@ -220,7 +220,7 @@ public partial class AnalyticsService
             .ToDictionaryAsync(l => l.LocationId, cancellationToken);
 
         var stockByKey = stocks.GroupBy(s => (s.LocationId, s.VariationId))
-            .ToDictionary(g => g.Key, g => (OnHand: g.Sum(s => s.Quantity), Min: g.Max(s => s.MinThreshold)));
+            .ToDictionary(g => g.Key, g => (OnHand: g.Sum(s => s.Quantity), Min: g.Max(s => LowStockThreshold.For(s.MinThreshold))));
         var factsByKey = facts.Where(f => f.LocationId.HasValue && !f.IsOtherIncome)
             .GroupBy(f => (f.LocationId!.Value, f.VariationId))
             .ToDictionary(g => g.Key, g => g.ToList());

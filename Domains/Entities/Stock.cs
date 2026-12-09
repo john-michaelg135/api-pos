@@ -6,7 +6,7 @@ public class Stock
     public int VariationId { get; set; }        // FK to ProductVariation
     public int LocationId { get; set; }         // FK to Location
     public int Quantity { get; set; } = 0;
-    public int MinThreshold { get; set; } = 0;  // POS-018: low-stock alert if Quantity < MinThreshold (0 = disabled)
+    public int MinThreshold { get; set; } = 0;  // POS-018: this row's own low-stock level; 0 = use NEXT_PUBLIC_LOW_STOCK_THRESHOLD (LowStockThreshold)
     public DateTime UpdatedAt { get; set; }
 
     // Staff bell: true while this row is in a low-stock episode (one alert per episode). Recovering to

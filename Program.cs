@@ -28,16 +28,17 @@ if (File.Exists(envPath))
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Share the local demo setting with the sibling Next.js checkout.
-const string minimumWeightKey = "NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG";
-if (builder.Environment.IsDevelopment() && Environment.GetEnvironmentVariable(minimumWeightKey) is null)
+// Share the local demo settings with the sibling Next.js checkout.
+string[] sharedWebKeys = ["NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG", Applications.Services.LowStockThreshold.EnvironmentKey];
+var missingWebKeys = sharedWebKeys.Where(key => Environment.GetEnvironmentVariable(key) is null).ToArray();
+if (builder.Environment.IsDevelopment() && missingWebKeys.Length > 0)
 {
     var webEnv = Path.Combine(builder.Environment.ContentRootPath, "..", "web-pos", ".env.local");
     if (File.Exists(webEnv))
     {
-        var settings = DotNetEnv.Env.NoEnvVars().Load(webEnv);
-        var minimumWeight = settings.LastOrDefault(pair => pair.Key == minimumWeightKey).Value;
-        Environment.SetEnvironmentVariable(minimumWeightKey, minimumWeight);
+        var settings = DotNetEnv.Env.NoEnvVars().Load(webEnv).ToList();
+        foreach (var key in missingWebKeys)
+            Environment.SetEnvironmentVariable(key, settings.LastOrDefault(pair => pair.Key == key).Value);
     }
 }
 

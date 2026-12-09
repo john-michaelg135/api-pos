@@ -11,5 +11,7 @@ public class StockResponseDto
     public int LocationId { get; set; }
     public string LocationName { get; set; } = string.Empty;
     public int Quantity { get; set; }
+    /// <summary>The level under which this item counts as low stock (NEXT_PUBLIC_LOW_STOCK_THRESHOLD unless the row sets its own); 0 = never low.</summary>
+    public int LowStockThreshold { get; set; }
     public DateTime UpdatedAt { get; set; }
 }

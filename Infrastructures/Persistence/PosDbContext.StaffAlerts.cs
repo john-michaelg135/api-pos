@@ -61,7 +61,7 @@ public partial class PosDbContext
     }
 
     /// <summary>
-    /// Entry into <c>MinThreshold &gt; 0 &amp;&amp; Quantity &lt; MinThreshold</c> opens an episode and raises one
+    /// Entry into low stock (<see cref="Applications.Services.LowStockThreshold.IsLow"/>) opens an episode and raises one
     /// alert; changes while low stay in it; recovering to the threshold closes it. Covers every
     /// stock write path (sales, refunds, voids, receiving, adjustments, threshold edits).
     /// </summary>
@@ -71,7 +71,7 @@ public partial class PosDbContext
         {
             if (entry.State is not (EntityState.Added or EntityState.Modified)) continue;
             var stock = entry.Entity;
-            var low = stock.MinThreshold > 0 && stock.Quantity < stock.MinThreshold;
+            var low = Applications.Services.LowStockThreshold.IsLow(stock.Quantity, stock.MinThreshold);
             if (low && !stock.LowStockAlertOpen)
             {
                 stock.LowStockAlertOpen = true;
