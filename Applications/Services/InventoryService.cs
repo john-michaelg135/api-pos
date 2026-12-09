@@ -185,30 +185,116 @@ private readonly IAuditLogService _auditLogService;
             : receipt.Notes;
     }
 
-    public async Task<List<StockReceivingResponseDto>> GetStockReceivingHistoryAsync()
+    public async Task<List<StockReceivingResponseDto>> GetStockReceivingHistoryAsync(IReadOnlyCollection<int>? allowedLocationIds = null)
     {
-        var history = await _db.StockReceivings
-            .Include(sr => sr.Variation)
-                .ThenInclude(v => v!.Product)
-            .Include(sr => sr.Location)
-            .OrderByDescending(sr => sr.ReceivedAt)
+        var rows = await ProjectReceipts(ScopedReceipts(null, allowedLocationIds)
+                .OrderByDescending(sr => sr.ReceivedAt)
+                .ThenByDescending(sr => sr.ReceivingId))
+            .ToListAsync();
+        return rows.Select(ToReceiptDto).ToList();
+    }
+
+    /// <summary>
+    /// Issue #82: one page of the Stock History Log. Scope, search, count and page are all done in the database.
+    /// </summary>
+    public async Task<StockReceivingPageDto> GetStockReceivingPageAsync(StockReceivingPageQueryDto query, IReadOnlyCollection<int>? allowedLocationIds)
+    {
+        var pageSize = Math.Clamp(query.PageSize, 1, StockReceivingPageDto.MaxPageSize);
+        var receipts = SearchReceipts(ScopedReceipts(query.LocationId, allowedLocationIds), query.Search);
+
+        var total = await receipts.CountAsync();
+        // A page past the end (its last receipts no longer match) answers with the last page.
+        var lastPage = Math.Max(1, (total + pageSize - 1) / pageSize);
+        var page = Math.Clamp(query.Page, 1, lastPage);
+
+        var rows = await ProjectReceipts(receipts
+                .OrderByDescending(sr => sr.ReceivedAt)
+                .ThenByDescending(sr => sr.ReceivingId)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize))
             .ToListAsync();
 
-        return history.Select(sr => new StockReceivingResponseDto
+        return new StockReceivingPageDto
         {
-            ReceivingId = sr.ReceivingId,
-            VariationId = sr.VariationId,
-            VariationName = sr.Variation?.VariationName ?? string.Empty,
-            ProductName = sr.Variation?.Product?.ProductName ?? string.Empty,
-            LocationId = sr.LocationId,
-            LocationName = sr.Location?.LocationName ?? string.Empty,
-            QuantityReceived = sr.QuantityReceived,
-            TransferId = sr.TransferId,
-            Notes = DeliveryHistoryNotes(sr),
-            ReceivedBy = sr.ReceivedBy,
-            ReceivedAt = sr.ReceivedAt
-        }).ToList();
+            Items = rows.Select(ToReceiptDto).ToList(),
+            Page = page,
+            PageSize = pageSize,
+            Total = total,
+        };
     }
+
+    private IQueryable<StockReceiving> ScopedReceipts(int? locationId, IReadOnlyCollection<int>? allowedLocationIds)
+    {
+        var receipts = _db.StockReceivings.AsNoTracking();
+        if (allowedLocationIds is not null)
+        {
+            var allowed = allowedLocationIds.ToArray();
+            receipts = receipts.Where(sr => allowed.Contains(sr.LocationId));
+        }
+        if (locationId.HasValue) receipts = receipts.Where(sr => sr.LocationId == locationId.Value);
+        return receipts;
+    }
+
+    private static readonly string[] ReceiptDateFormats =
+        ["M/d/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", "MMM d, yyyy", "MMMM d, yyyy", "MMM d yyyy", "MMMM d yyyy", "MMM d", "MMMM d"];
+
+    private static readonly TimeSpan ManilaOffset = TimeSpan.FromHours(8);
+
+    /// <summary>
+    /// A search that reads as a date lists that Manila day. Otherwise every word must appear in the product,
+    /// variation, branch, transfer ID or notes ("IMS" also finds IMS deliveries, as the log labels them).
+    /// </summary>
+    private static IQueryable<StockReceiving> SearchReceipts(IQueryable<StockReceiving> receipts, string? search)
+    {
+        var text = search?.Trim();
+        if (string.IsNullOrEmpty(text)) return receipts;
+
+        if (DateTime.TryParseExact(text, ReceiptDateFormats, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AllowWhiteSpaces, out var day))
+        {
+            var start = DateTime.SpecifyKind(day.Date - ManilaOffset, DateTimeKind.Utc);
+            var end = start.AddDays(1);
+            return receipts.Where(sr => sr.ReceivedAt >= start && sr.ReceivedAt < end);
+        }
+
+        foreach (var word in text.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var term = word;
+            receipts = receipts.Where(sr =>
+                sr.Variation!.Product!.ProductName.ToLower().Contains(term)
+                || sr.Variation!.VariationName.ToLower().Contains(term)
+                || sr.Location!.LocationName.ToLower().Contains(term)
+                || (sr.TransferId ?? "").ToLower().Contains(term)
+                || (sr.Notes ?? "").ToLower().Contains(term)
+                || (sr.TransferId != null && "ims delivery".Contains(term)));
+        }
+        return receipts;
+    }
+
+    private sealed record ReceiptRow(
+        int ReceivingId, int VariationId, string? VariationName, string? ProductName, int LocationId, string? LocationName,
+        int QuantityReceived, string? TransferId, string? Notes, int? ReceivedBy, DateTime ReceivedAt);
+
+    /// <summary>Only the columns the log shows, in one query (no tracked entities or joined rows).</summary>
+    private static IQueryable<ReceiptRow> ProjectReceipts(IQueryable<StockReceiving> receipts) =>
+        receipts.Select(sr => new ReceiptRow(
+            sr.ReceivingId, sr.VariationId, sr.Variation!.VariationName, sr.Variation!.Product!.ProductName,
+            sr.LocationId, sr.Location!.LocationName, sr.QuantityReceived, sr.TransferId, sr.Notes, sr.ReceivedBy, sr.ReceivedAt));
+
+    private static StockReceivingResponseDto ToReceiptDto(ReceiptRow row) => new()
+    {
+        ReceivingId = row.ReceivingId,
+        VariationId = row.VariationId,
+        VariationName = row.VariationName ?? string.Empty,
+        ProductName = row.ProductName ?? string.Empty,
+        LocationId = row.LocationId,
+        LocationName = row.LocationName ?? string.Empty,
+        QuantityReceived = row.QuantityReceived,
+        TransferId = row.TransferId,
+        Notes = DeliveryHistoryNotes(new StockReceiving { TransferId = row.TransferId, Notes = row.Notes }),
+        ReceivedBy = row.ReceivedBy,
+        ReceivedAt = row.ReceivedAt,
+    };
 
     // ────────────────────────────────────────────────────
     // POS-012: View current stock per location
@@ -276,6 +362,58 @@ private readonly IAuditLogService _auditLogService;
             ProductName = s.Variation?.Product?.ProductName ?? string.Empty,
             LocationId = s.LocationId,
             LocationName = s.Location?.LocationName ?? string.Empty,
+            Quantity = s.Quantity,
+            UpdatedAt = s.UpdatedAt
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Issue #82: the Stock Levels grid. One branch, or every branch the caller may see, filtered in SQL and
+    /// read as one projection.
+    /// </summary>
+    public async Task<List<StockResponseDto>> GetStockLevelsAsync(int? locationId, IReadOnlyCollection<int>? allowedLocationIds)
+    {
+        var currentUser = _httpContextAccessor.HttpContext?.GetCurrentUser();
+        var query = _db.Stocks.AsNoTracking();
+
+        if (currentUser?.SubRole == "Cashier")
+        {
+            var cashierLocationId = currentUser.LocationId ?? 0;
+            query = query.Where(s => s.LocationId == cashierLocationId);
+        }
+        if (allowedLocationIds is not null)
+        {
+            var allowed = allowedLocationIds.ToArray();
+            query = query.Where(s => allowed.Contains(s.LocationId));
+        }
+        if (locationId.HasValue) query = query.Where(s => s.LocationId == locationId.Value);
+
+        var rows = await query
+            .OrderBy(s => s.Variation!.Product!.ProductName)
+            .ThenBy(s => s.Variation!.VariationName)
+            .Select(s => new
+            {
+                s.StockId,
+                s.VariationId,
+                VariationName = s.Variation!.VariationName,
+                VariationSku = s.Variation!.Sku,
+                ProductName = s.Variation!.Product!.ProductName,
+                s.LocationId,
+                LocationName = s.Location!.LocationName,
+                s.Quantity,
+                s.UpdatedAt,
+            })
+            .ToListAsync();
+
+        return rows.Select(s => new StockResponseDto
+        {
+            StockId = s.StockId,
+            VariationId = s.VariationId,
+            VariationName = s.VariationName ?? string.Empty,
+            Sku = VariationSku(new ProductVariation { Sku = s.VariationSku, VariationName = s.VariationName ?? string.Empty }),
+            ProductName = s.ProductName ?? string.Empty,
+            LocationId = s.LocationId,
+            LocationName = s.LocationName ?? string.Empty,
             Quantity = s.Quantity,
             UpdatedAt = s.UpdatedAt
         }).ToList();
@@ -431,10 +569,21 @@ private readonly IAuditLogService _auditLogService;
         await _db.SaveChangesAsync();
     }
 
+    private const int LedgerMovementLimit = 1000;
+    private const int LegacyOrderLimit = 500;
+
+    /// <summary>
+    /// The movement history, newest first, with the balance before and after each row. Issue #82: the item dialog
+    /// passes <paramref name="variationId"/> and <paramref name="locationId"/>, and every source (the ledger and
+    /// the legacy orders, receipts, adjustments and refunds it reconciles) is filtered to them in SQL.
+    /// Balances are worked back from the current stock, so the rows returned always run unbroken up to now: when
+    /// the ledger or the legacy orders reach their limit, older rows from every source are left out together.
+    /// </summary>
     public async Task<List<StockMovementResponseDto>> GetStockMovementsAsync(
         int? locationId,
         DateTime? from,
-        DateTime? to)
+        DateTime? to,
+        int? variationId = null)
     {
         var query = _db.StockMovements
             .AsNoTracking()
@@ -444,14 +593,18 @@ private readonly IAuditLogService _auditLogService;
             .AsQueryable();
 
         if (locationId.HasValue) query = query.Where(m => m.LocationId == locationId.Value);
+        if (variationId.HasValue) query = query.Where(m => m.VariationId == variationId.Value);
         if (from.HasValue) query = query.Where(m => m.OccurredAt >= from.Value);
         if (to.HasValue) query = query.Where(m => m.OccurredAt < to.Value);
 
         var movements = await query
             .OrderByDescending(m => m.OccurredAt)
             .ThenByDescending(m => m.StockMovementId)
-            .Take(1000)
+            .Take(LedgerMovementLimit)
             .ToListAsync();
+
+        // Rows at or before this moment may be missing from a source that reached its limit.
+        DateTime? cutoff = movements.Count == LedgerMovementLimit ? movements[^1].OccurredAt : null;
 
         var existingKeys = movements
             .Where(m => m.OrderId.HasValue)
@@ -466,19 +619,23 @@ private readonly IAuditLogService _auditLogService;
             .Where(o =>
                 o.LocationId.HasValue
                 && (!locationId.HasValue || o.LocationId == locationId.Value)
+                && (!variationId.HasValue || o.OrderItems.Any(item => item.VariationId == variationId.Value))
                 && o.PaymentStatus == "Paid"
                 && o.OrderStatus != "Cancelled"
                 && o.OrderStatus != "Voided"
                 && (!from.HasValue || o.CreatedAt >= from.Value)
                 && (!to.HasValue || o.CreatedAt < to.Value))
             .OrderByDescending(o => o.CreatedAt)
-            .Take(500)
+            .Take(LegacyOrderLimit)
             .ToListAsync();
+        if (legacyOrders.Count == LegacyOrderLimit && (cutoff is null || legacyOrders[^1].CreatedAt > cutoff))
+            cutoff = legacyOrders[^1].CreatedAt;
 
         foreach (var order in legacyOrders)
         {
             foreach (var item in order.OrderItems)
             {
+                if (variationId.HasValue && item.VariationId != variationId.Value) continue;
                 var key = (order.OrderId, item.VariationId, -item.Quantity);
                 if (!existingKeys.Contains(key))
                 {
@@ -506,6 +663,7 @@ private readonly IAuditLogService _auditLogService;
             .Include(receiving => receiving.Location)
             .Where(receiving =>
                 (!locationId.HasValue || receiving.LocationId == locationId.Value)
+                && (!variationId.HasValue || receiving.VariationId == variationId.Value)
                 && (!from.HasValue || receiving.ReceivedAt >= from.Value)
                 && (!to.HasValue || receiving.ReceivedAt < to.Value))
             .ToListAsync();
@@ -544,6 +702,7 @@ private readonly IAuditLogService _auditLogService;
                 adjustment.Status == "Approved"
                 && adjustment.ApprovedAt.HasValue
                 && (!locationId.HasValue || adjustment.LocationId == locationId.Value)
+                && (!variationId.HasValue || adjustment.VariationId == variationId.Value)
                 && (!from.HasValue || adjustment.ApprovedAt >= from.Value)
                 && (!to.HasValue || adjustment.ApprovedAt < to.Value))
             .ToListAsync();
@@ -579,6 +738,7 @@ private readonly IAuditLogService _auditLogService;
                 refund.Status == "Approved"
                 && refund.ApprovedAt.HasValue
                 && (!locationId.HasValue || refund.LocationId == locationId.Value)
+                && (!variationId.HasValue || refund.VariationId == variationId.Value)
                 && (!from.HasValue || refund.ApprovedAt >= from.Value)
                 && (!to.HasValue || refund.ApprovedAt < to.Value))
             .ToListAsync();
@@ -613,15 +773,20 @@ private readonly IAuditLogService _auditLogService;
                 Location = null,
             }));
 
+        // Keep only the unbroken stretch up to now, so the balances worked back from current stock stay right and
+        // a legacy stand-in is never added for a ledger row that was merely past the limit.
+        if (cutoff is { } since) movements.RemoveAll(m => m.OccurredAt <= since);
+
         var variationIds = movements.Select(m => m.VariationId).Distinct().ToArray();
         var currentStocks = await _db.Stocks
             .AsNoTracking()
             .Where(s => (!locationId.HasValue || s.LocationId == locationId.Value)
-                && (variationIds.Length == 0 || variationIds.Contains(s.VariationId)))
+                && variationIds.Contains(s.VariationId))
             .ToDictionaryAsync(s => (s.LocationId, s.VariationId), s => s.Quantity);
+        var locationIds = movements.Select(m => m.LocationId).Distinct().ToArray();
         var locationNames = await _db.Locations
             .AsNoTracking()
-            .Where(location => !locationId.HasValue || location.LocationId == locationId.Value)
+            .Where(location => locationIds.Contains(location.LocationId))
             .ToDictionaryAsync(location => location.LocationId, location => location.LocationName);
 
         // Older system-loss rows were initially recorded with a zero delta. Recover

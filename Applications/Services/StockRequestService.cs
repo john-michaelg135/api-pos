@@ -340,6 +340,28 @@ public class StockRequestService
         return requests.Select(Map).ToList();
     }
 
+    /// <summary>
+    /// Issue #82: open requests per item and branch, counted in the database, for the chips on Stock Levels.
+    /// Same scope rules as <see cref="ListAsync"/>, without reading the requests themselves.
+    /// </summary>
+    public async Task<List<OpenStockRequestCountDto>> CountOpenAsync(int? locationId, CancellationToken cancellationToken = default)
+    {
+        var query = _db.StockRequests.AsNoTracking().Where(r => StockRequestStatuses.Open.Contains(r.Status));
+
+        var user = _httpContextAccessor.HttpContext?.GetCurrentUser();
+        if (user is not null && !PosRoleAuthorization.IsAdministrator(user))
+        {
+            var allowed = user.LocationIds;
+            query = query.Where(r => allowed.Contains(r.LocationId));
+        }
+        if (locationId.HasValue) query = query.Where(r => r.LocationId == locationId.Value);
+
+        return await query
+            .GroupBy(r => new { r.VariationId, r.LocationId })
+            .Select(g => new OpenStockRequestCountDto { VariationId = g.Key.VariationId, LocationId = g.Key.LocationId, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+    }
+
     // ── IMS: approve or reject ──
 
     public async Task<StockRequestResponseDto> ApplyDecisionAsync(string requestId, StockRequestDecisionDto dto, CancellationToken cancellationToken = default)

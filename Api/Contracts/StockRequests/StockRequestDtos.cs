@@ -64,3 +64,11 @@ public class StockRequestDecisionDto
     public string DecidedByName { get; set; } = string.Empty;
     public DateTime DecidedAt { get; set; }
 }
+
+/// <summary>Issue #82: open requests for one item at one branch, for the chips on Stock Levels.</summary>
+public class OpenStockRequestCountDto
+{
+    public int VariationId { get; set; }
+    public int LocationId { get; set; }
+    public int Count { get; set; }
+}

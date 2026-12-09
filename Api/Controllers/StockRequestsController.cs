@@ -59,6 +59,18 @@ public class StockRequestsController : ControllerBase
         return Ok(await _requests.ListAsync(locationId, variationId, open, HttpContext.RequestAborted));
     }
 
+    // GET api-pos/stock-requests/open-counts?locationId= — issue #82: counts only, for the Stock Levels chips.
+    [HttpGet("open-counts")]
+    [ProducesResponseType(typeof(List<OpenStockRequestCountDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> OpenCounts([FromQuery] int? locationId)
+    {
+        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+        if (locationId.HasValue && PosRoleAuthorization.RequireLocationAccess(HttpContext, locationId) is { } locationDenied)
+            return locationDenied;
+
+        return Ok(await _requests.CountOpenAsync(locationId, HttpContext.RequestAborted));
+    }
+
     // PUT api-pos/stock-requests/{requestId}/cancel — the branch withdraws it before IMS decides.
     [HttpPut("{requestId}/cancel")]
     [RateLimit(WindowSeconds = 5, MaxRequests = 1, Message = "This request is already being cancelled. Please wait a moment.")]
