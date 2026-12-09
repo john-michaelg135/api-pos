@@ -23,7 +23,7 @@ public class AnalyticsController : ControllerBase
     [ProducesResponseType(typeof(SalesReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public Task<IActionResult> GetSalesReport([FromQuery] AnalyticsFilterDto filter) =>
-        Answer(() => _analyticsService.GetSalesReportAsync(filter));
+        Answer(() => _analyticsService.GetSalesReportAsync(filter, HttpContext.RequestAborted));
 
     // ── Specialized reports (issue #57). Access is enforced in the service for every figure. ──
 
