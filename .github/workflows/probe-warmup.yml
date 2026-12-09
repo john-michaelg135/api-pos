@@ -1,10 +1,17 @@
 name: Probe API warm-up
 
+# Wakes api-pos through its read-only /health endpoint and, on weekdays, keeps it awake during business hours
+# (issue #102; API-KEEP-ALIVE.md). The free Render instance sleeps after about 15 minutes without requests, so
+# the business-hours pings run every 10 minutes. GitHub Actions cron is UTC; Asia/Manila is UTC+8 with no DST.
+# Scheduled runs can start late or be skipped, so this is best effort, not an uptime guarantee.
 on:
   schedule:
     # 05:55 daily and 01:55 Sunday in Asia/Manila.
     - cron: "55 21 * * *"
     - cron: "55 17 * * 6"
+    # Business hours, every 10 minutes, 06:00 through 20:50 Manila, Monday to Friday. 21:00 is not pinged.
+    - cron: "*/10 22-23 * * 0-4" # 06:00-07:50 Manila Mon-Fri = 22:00-23:50 UTC the previous day, Sun-Thu
+    - cron: "*/10 0-12 * * 1-5"  # 08:00-20:50 Manila Mon-Fri = 00:00-12:50 UTC the same day, Mon-Fri
   workflow_dispatch:
 
 permissions: {}
