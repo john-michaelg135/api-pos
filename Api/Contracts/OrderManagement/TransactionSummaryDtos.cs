@@ -7,9 +7,9 @@ namespace Api.Contracts.OrderManagement;
 /// </summary>
 public sealed class TransactionSummaryDto
 {
-    public const string Title = "TRANSACTION SUMMARY";
-    public const string NotInvoiceNotice = "NOT A BIR SALES INVOICE";
-    public const string ReferenceOnlyNotice = "For transaction reference only. Please ask the cashier for your sales invoice.";
+    public const string Title = "SALES INVOICE";
+    public const string NotInvoiceNotice = "NOT AN OFFICIAL RECEIPT";
+    public const string ReferenceOnlyNotice = "For transaction reference only.";
     public const string NoInputTaxNotice = "THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX";
 
     public string DocumentTitle { get; set; } = Title;
