@@ -258,13 +258,7 @@ public class OrderManagementService : IOrderManagementService
             query = query.Where(o => o.CreatedAt <= to);
         }
 
-        var orders = await query
-            .Include(o => o.OrderItems)
-                .ThenInclude(oi => oi.ProductVariation)
-                    .ThenInclude(v => v.Product)
-            .Include(o => o.Payments)
-            .Include(o => o.Location)
-            .Include(o => o.StatusHistory)
+        var orders = await WithOrderDetail(query)
             .OrderByDescending(o => o.CreatedAt)
             .ToListAsync();
 
@@ -408,32 +402,41 @@ public class OrderManagementService : IOrderManagementService
         answer.Page = Math.Clamp(request.Page, 1, lastPage);
         if (answer.Total == 0) return answer;
 
-        var ids = await facts
+        // Issue #101: the page is cut inside the detail read (one command instead of two). The deployed database
+        // costs about 140 ms a command whatever the query, so commands, not SQL, decide how long a page takes.
+        var inTab = facts
             .Where(TabFilter(tab, status))
-            .OrderByDescending(f => f.CreatedAt).ThenByDescending(f => f.OrderId)
-            .Skip((answer.Page - 1) * pageSize)
-            .Take(pageSize)
-            .Select(f => f.OrderId)
-            .ToListAsync();
-        if (ids.Count == 0) return answer;
+            .OrderByDescending(f => f.CreatedAt).ThenByDescending(f => f.OrderId);
+        // Skip and Take inside the lambda, so EF sends them as parameters: outside it they'd be constants, and
+        // every page number would compile the query again.
+        var skip = (answer.Page - 1) * pageSize;
 
         // Full detail only for the rows on this page.
-        var details = (await _db.Orders
-            .AsNoTracking()
-            .Include(o => o.OrderItems)
-                .ThenInclude(oi => oi.ProductVariation)
-                    .ThenInclude(v => v.Product)
-            .Include(o => o.Payments)
-            .Include(o => o.Location)
-            .Include(o => o.StatusHistory)
-            .Where(o => ids.Contains(o.OrderId))
-            .ToListAsync())
-            .ToDictionary(o => o.OrderId);
+        var details = await WithOrderDetail(_db.Orders.AsNoTracking())
+            .Where(o => inTab.Skip(skip).Take(pageSize).Select(f => f.OrderId).Contains(o.OrderId))
+            .ToListAsync();
 
-        answer.Items = ids.Where(details.ContainsKey).Select(id => MapToResponse(details[id])).ToList();
+        answer.Items = details
+            .OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.OrderId)
+            .Select(MapToResponse)
+            .ToList();
         await AttachDeliveryConfirmationsAsync(answer.Items);
         return answer;
     }
+
+    /// <summary>
+    /// An order with everything a row shows. One command on purpose (issue #101): a page's three collections are
+    /// small, and a split query would cost a round trip per collection. Saying so also answers EF Core's
+    /// multiple-collection warning, which these reads raised.
+    /// </summary>
+    private static IQueryable<Order> WithOrderDetail(IQueryable<Order> orders) => orders
+        .Include(o => o.OrderItems)
+            .ThenInclude(oi => oi.ProductVariation)
+                .ThenInclude(v => v.Product)
+        .Include(o => o.Payments)
+        .Include(o => o.Location)
+        .Include(o => o.StatusHistory)
+        .AsSingleQuery();
 
     // ────────────────────────────────────────────────────
     // POS-015: COD auto-mark Paid on delivery confirm
@@ -745,14 +748,7 @@ public class OrderManagementService : IOrderManagementService
     private async Task<OrderManagementResponseDto?> ReloadResponseAsync(int orderId)
     {
         _db.ChangeTracker.Clear();
-        var order = await _db.Orders
-            .AsNoTracking()
-            .Include(o => o.OrderItems)
-                .ThenInclude(oi => oi.ProductVariation)
-                    .ThenInclude(v => v.Product)
-            .Include(o => o.Payments)
-            .Include(o => o.Location)
-            .Include(o => o.StatusHistory)
+        var order = await WithOrderDetail(_db.Orders.AsNoTracking())
             .FirstOrDefaultAsync(o => o.OrderId == orderId);
         if (order == null) return null;
         var response = new List<OrderManagementResponseDto> { MapToResponse(order) };
@@ -786,101 +782,160 @@ public class OrderManagementService : IOrderManagementService
         return row == null ? null : await ResolveProofImageAsync(orderId, ProofKinds.Refund, row.ProofFileId, row.ProofImage);
     }
 
-    // Adds delivery confirmations and refund-proof flags (never the photos) to a page of orders.
-    // Units refunded / awaiting refund approval per item, and their value.
-    private async Task AttachRefundQuantitiesAsync(List<OrderManagementResponseDto> orders, List<int> orderIds)
-    {
-        var totals = await _db.RefundRequests
-            .AsNoTracking()
-            .Where(r => orderIds.Contains(r.OrderId) && (r.Status == "Approved" || r.Status == "Pending"))
-            .GroupBy(r => new { r.OrderId, r.VariationId })
-            .Select(g => new
-            {
-                g.Key.OrderId,
-                g.Key.VariationId,
-                Approved = g.Sum(r => r.Status == "Approved" ? r.QuantityToReturn : 0),
-                Pending = g.Sum(r => r.Status == "Pending" ? r.QuantityToReturn : 0),
-            })
-            .ToListAsync();
-        var byOrder = totals.ToLookup(t => t.OrderId);
+    /// <summary>Units of one variation on one order that are refunded or awaiting a refund decision.</summary>
+    private sealed record RefundTotal(int VariationId, int Approved, int Pending);
 
-        foreach (var order in orders)
+    // Units refunded / awaiting refund approval per item, and their value.
+    private static void ApplyRefundQuantities(OrderManagementResponseDto order, IReadOnlyList<RefundTotal> rows)
+    {
+        if (rows.Count == 0)
         {
-            var rows = byOrder[order.OrderId].ToList();
-            if (rows.Count == 0)
+            // Refunds from before item refunds existed covered the whole order.
+            if (order.OrderStatus == "Refunded")
+                foreach (var item in order.Items) item.RefundedQuantity = item.Quantity;
+            else if (order.OrderStatus == "Refund Requested")
+                foreach (var item in order.Items) item.PendingRefundQuantity = item.Quantity;
+        }
+        else
+        {
+            // An order can list the same variation on more than one line: fill the lines in order.
+            foreach (var row in rows)
             {
-                // Refunds from before item refunds existed covered the whole order.
-                if (order.OrderStatus == "Refunded")
-                    foreach (var item in order.Items) item.RefundedQuantity = item.Quantity;
-                else if (order.OrderStatus == "Refund Requested")
-                    foreach (var item in order.Items) item.PendingRefundQuantity = item.Quantity;
-            }
-            else
-            {
-                // An order can list the same variation on more than one line: fill the lines in order.
-                foreach (var row in rows)
+                int approved = row.Approved, waiting = row.Pending;
+                foreach (var item in order.Items.Where(i => i.VariationId == row.VariationId))
                 {
-                    int approved = row.Approved, waiting = row.Pending;
-                    foreach (var item in order.Items.Where(i => i.VariationId == row.VariationId))
-                    {
-                        item.RefundedQuantity = Math.Min(approved, item.Quantity);
-                        approved -= item.RefundedQuantity;
-                        item.PendingRefundQuantity = Math.Min(waiting, item.Quantity - item.RefundedQuantity);
-                        waiting -= item.PendingRefundQuantity;
-                    }
+                    item.RefundedQuantity = Math.Min(approved, item.Quantity);
+                    approved -= item.RefundedQuantity;
+                    item.PendingRefundQuantity = Math.Min(waiting, item.Quantity - item.RefundedQuantity);
+                    waiting -= item.PendingRefundQuantity;
                 }
             }
-
-            // A Senior/PWD line's discounted unit counts as the first one refunded.
-            static decimal Paid(OrderItemResponseDto i, int units) =>
-                units <= 0 ? 0m : i.UnitPrice * units - (i.SeniorPwdDiscount ?? 0m);
-            order.RefundedAmount = order.Items.Sum(i => Paid(i, i.RefundedQuantity));
-            order.PendingRefundAmount = order.Items.Sum(i =>
-                Paid(i, i.RefundedQuantity + i.PendingRefundQuantity) - Paid(i, i.RefundedQuantity));
         }
+
+        // A Senior/PWD line's discounted unit counts as the first one refunded.
+        static decimal Paid(OrderItemResponseDto i, int units) =>
+            units <= 0 ? 0m : i.UnitPrice * units - (i.SeniorPwdDiscount ?? 0m);
+        order.RefundedAmount = order.Items.Sum(i => Paid(i, i.RefundedQuantity));
+        order.PendingRefundAmount = order.Items.Sum(i =>
+            Paid(i, i.RefundedQuantity + i.PendingRefundQuantity) - Paid(i, i.RefundedQuantity));
     }
 
+    /// <summary>
+    /// Adds what a row shows beyond the order itself: refund-proof and delivery-proof flags (never the photos),
+    /// GCash evidence, refunded units, staff names, delivery confirmation, refund deadline and courier tracking.
+    /// Issue #101: all of it comes back in one command (it took eight or more), plus courier tracking's two
+    /// only when an order on the page has a booking.
+    /// </summary>
     private async Task AttachDeliveryConfirmationsAsync(List<OrderManagementResponseDto> orders)
     {
         var orderIds = orders.Select(o => o.OrderId).ToList();
         if (orderIds.Count == 0) return;
 
-        // Issue #31: linked Lalamove booking and last known courier status (read from POS only, no provider call).
-        var courier = await Applications.CourierTracking.CourierTrackingService.LoadAsync(_db, orderIds);
-        foreach (var order in orders)
-            order.CourierTracking = courier.GetValueOrDefault(order.OrderId);
+        var extras = await _db.Orders
+            .AsNoTracking()
+            .Where(o => orderIds.Contains(o.OrderId))
+            .Select(o => new
+            {
+                o.OrderId,
+                HasCourierBooking = _db.CourierBookings.Any(b => b.OrderId == o.OrderId),
+                // Flags only: photo bytes and signed addresses never go into lists.
+                HasRefundProof = _db.OrderRefundProofs.Any(p => p.OrderId == o.OrderId && (p.ProofFileId != null || p.ProofImage != null)),
+                // Proof files still being attached.
+                Attaching = _db.ProofFileTasks
+                    .Where(t => t.OrderId == o.OrderId &&
+                                (t.Stage == ProofFileTaskStages.Pending || t.Stage == ProofFileTaskStages.Linked))
+                    .Select(t => new { t.Kind, t.FileId })
+                    .ToList(),
+                Gcash = _db.GcashPaymentEvidence
+                    .Where(e => e.OrderId == o.OrderId)
+                    .OrderBy(e => e.ConfirmedAt).ThenBy(e => e.Id)
+                    .Select(e => new { e.Id, e.PaymentId, e.Stage, e.Amount, e.ReferenceNumber, e.ConfirmedAt, e.ConfirmedByName, e.ReceiptFileId })
+                    .ToList(),
+                Refunds = _db.RefundRequests
+                    .Where(r => r.OrderId == o.OrderId && (r.Status == "Approved" || r.Status == "Pending"))
+                    .Select(r => new { r.VariationId, r.Status, r.QuantityToReturn })
+                    .ToList(),
+                // Whoever changed the order's status, named as PosStaffIdentity.NamesAsync names them.
+                Staff = _db.PosStaffUsers
+                    .Where(u => o.StatusHistory.Any(h => h.ChangedBy == u.Id))
+                    .Select(u => new { u.Id, u.DisplayName, u.Username })
+                    .ToList(),
+                Confirmation = _db.OrderDeliveryConfirmations
+                    .Where(c => c.OrderId == o.OrderId)
+                    .Select(c => new DeliveryConfirmationResponseDto
+                    {
+                        ReceivedBy       = c.ReceivedBy,
+                        DeliveredAt      = c.DeliveredAt,
+                        CourierReference = c.CourierReference,
+                        Notes            = c.Notes,
+                        HasProofImage    = c.ProofImage != null || c.ProofFileId != null,
+                        ConfirmedBy      = c.ConfirmedBy,
+                        ConfirmedByName  = c.ConfirmedByName,
+                        ConfirmedAt      = c.CreatedAt
+                    })
+                    .FirstOrDefault(),
+            })
+            .AsSingleQuery()
+            .ToDictionaryAsync(e => e.OrderId);
 
-        // Flags only: photo bytes and signed addresses never go into lists.
-        var withRefundProof = (await _db.OrderRefundProofs
-            .AsNoTracking()
-            .Where(p => orderIds.Contains(p.OrderId) && (p.ProofFileId != null || p.ProofImage != null))
-            .Select(p => p.OrderId)
-            .ToListAsync()).ToHashSet();
-        var attaching = (await _db.ProofFileTasks
-            .AsNoTracking()
-            .Where(t => orderIds.Contains(t.OrderId) &&
-                        (t.Stage == ProofFileTaskStages.Pending || t.Stage == ProofFileTaskStages.Linked))
-            .Select(t => new { t.OrderId, t.Kind })
-            .ToListAsync())
-            .Select(t => (t.OrderId, t.Kind))
-            .ToHashSet();
+        // Issue #31: linked Lalamove booking and last known courier status (read from POS only, no provider call).
+        var booked = extras.Values.Where(e => e.HasCourierBooking).Select(e => e.OrderId).ToList();
+        var courier = booked.Count == 0
+            ? new Dictionary<int, OrderCourierTrackingDto>()
+            : await Applications.CourierTracking.CourierTrackingService.LoadAsync(_db, booked);
+
         foreach (var order in orders)
         {
-            order.HasRefundProof = withRefundProof.Contains(order.OrderId);
-            order.RefundProofPending = order.HasRefundProof && attaching.Contains((order.OrderId, ProofKinds.Refund));
+            order.CourierTracking = courier.GetValueOrDefault(order.OrderId);
+            if (!extras.TryGetValue(order.OrderId, out var extra)) continue;
+
+            var attaching = extra.Attaching.Select(t => t.Kind).ToHashSet();
+            order.HasRefundProof = extra.HasRefundProof;
+            order.RefundProofPending = order.HasRefundProof && attaching.Contains(ProofKinds.Refund);
+
+            if (extra.Gcash.Count > 0)
+            {
+                var pendingReceipts = extra.Attaching.Where(t => t.Kind == ProofKinds.GcashReceipt).Select(t => t.FileId).ToHashSet();
+                order.GcashPayments = extra.Gcash.Select(r => new GcashPaymentEvidenceDto
+                {
+                    Id = r.Id,
+                    PaymentId = r.PaymentId,
+                    Stage = r.Stage,
+                    Label = GcashPaymentStages.Label(r.Stage),
+                    Amount = r.Amount,
+                    Reference = r.ReferenceNumber,
+                    ConfirmedAt = r.ConfirmedAt,
+                    ConfirmedByName = r.ConfirmedByName,
+                    ReceiptPending = pendingReceipts.Contains(r.ReceiptFileId),
+                }).ToList();
+            }
+
+            ApplyRefundQuantities(order, extra.Refunds
+                .GroupBy(r => r.VariationId)
+                .Select(g => new RefundTotal(
+                    g.Key,
+                    g.Sum(r => r.Status == "Approved" ? r.QuantityToReturn : 0),
+                    g.Sum(r => r.Status == "Pending" ? r.QuantityToReturn : 0)))
+                .ToList());
+
+            var names = extra.Staff.ToDictionary(u => u.Id, u => string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : u.DisplayName!);
+            foreach (var history in order.StatusHistory)
+                if (history.ChangedBy.HasValue && names.TryGetValue(history.ChangedBy.Value, out var name))
+                    history.ChangedByName = name;
+
+            if (extra.Confirmation is { } confirmation)
+            {
+                confirmation.ProofPending = confirmation.HasProofImage && attaching.Contains(ProofKinds.Delivery);
+                order.DeliveryConfirmation = confirmation;
+            }
+
+            // Same rule the refund request enforces, so the screen can show it.
+            order.RefundDeadline = RefundPolicy.DeadlineUtc(order.OrderType, RefundPolicy.WindowStartUtc(
+                order.OrderType,
+                order.CreatedAt,
+                order.StatusHistory.Select(h => (h.NewStatus, h.CreatedAt)),
+                order.DeliveryConfirmation?.DeliveredAt));
         }
-
-        await AttachGcashPaymentsAsync(orders, orderIds);
-
-        await AttachRefundQuantitiesAsync(orders, orderIds);
-
-        var names = await _staff.NamesAsync(orders
-            .SelectMany(o => o.StatusHistory)
-            .Where(h => h.ChangedBy.HasValue)
-            .Select(h => h.ChangedBy!.Value));
-        foreach (var history in orders.SelectMany(o => o.StatusHistory))
-            if (history.ChangedBy.HasValue && names.TryGetValue(history.ChangedBy.Value, out var name))
-                history.ChangedByName = name;
 
         // Flag requests the viewer filed, so the screen can disable Approve (the approve
         // endpoints refuse them anyway). The requester is whoever moved the order into the
@@ -895,43 +950,6 @@ public class OrderManagementService : IOrderManagementService
                     .MaxBy(h => h.CreatedAt);
                 order.RequestedByCurrentUser = request?.ChangedBy == viewerId;
             }
-        }
-
-        var confirmations = await _db.OrderDeliveryConfirmations
-            .AsNoTracking()
-            .Where(c => orderIds.Contains(c.OrderId))
-            .Select(c => new
-            {
-                c.OrderId,
-                Dto = new DeliveryConfirmationResponseDto
-                {
-                    ReceivedBy       = c.ReceivedBy,
-                    DeliveredAt      = c.DeliveredAt,
-                    CourierReference = c.CourierReference,
-                    Notes            = c.Notes,
-                    HasProofImage    = c.ProofImage != null || c.ProofFileId != null,
-                    ConfirmedBy      = c.ConfirmedBy,
-                    ConfirmedByName  = c.ConfirmedByName,
-                    ConfirmedAt      = c.CreatedAt
-                }
-            })
-            .ToDictionaryAsync(c => c.OrderId, c => c.Dto);
-
-        foreach (var order in orders)
-        {
-            if (confirmations.TryGetValue(order.OrderId, out var confirmation))
-            {
-                confirmation.ProofPending = confirmation.HasProofImage && attaching.Contains((order.OrderId, ProofKinds.Delivery));
-                order.DeliveryConfirmation = confirmation;
-            }
-
-            // Same rule the refund request enforces, so the screen can show it.
-            var deadline = RefundPolicy.DeadlineUtc(order.OrderType, RefundPolicy.WindowStartUtc(
-                order.OrderType,
-                order.CreatedAt,
-                order.StatusHistory.Select(h => (h.NewStatus, h.CreatedAt)),
-                order.DeliveryConfirmation?.DeliveredAt));
-            order.RefundDeadline = deadline;
         }
     }
 
@@ -1231,39 +1249,6 @@ public class OrderManagementService : IOrderManagementService
     }
 
     // Reference and receipt status for each GCash transfer on a page of orders (never the photos).
-    private async Task AttachGcashPaymentsAsync(List<OrderManagementResponseDto> orders, List<int> orderIds)
-    {
-        var rows = await _db.GcashPaymentEvidence
-            .AsNoTracking()
-            .Where(e => orderIds.Contains(e.OrderId))
-            .OrderBy(e => e.ConfirmedAt)
-            .Select(e => new { e.Id, e.OrderId, e.PaymentId, e.Stage, e.Amount, e.ReferenceNumber, e.ConfirmedAt, e.ConfirmedByName, e.ReceiptFileId })
-            .ToListAsync();
-        if (rows.Count == 0) return;
-
-        var pendingFiles = (await _db.ProofFileTasks
-            .AsNoTracking()
-            .Where(t => orderIds.Contains(t.OrderId) && t.Kind == ProofKinds.GcashReceipt &&
-                        (t.Stage == ProofFileTaskStages.Pending || t.Stage == ProofFileTaskStages.Linked))
-            .Select(t => t.FileId)
-            .ToListAsync()).ToHashSet();
-
-        var byOrder = rows.ToLookup(r => r.OrderId);
-        foreach (var order in orders)
-            order.GcashPayments = byOrder[order.OrderId].Select(r => new GcashPaymentEvidenceDto
-            {
-                Id = r.Id,
-                PaymentId = r.PaymentId,
-                Stage = r.Stage,
-                Label = GcashPaymentStages.Label(r.Stage),
-                Amount = r.Amount,
-                Reference = r.ReferenceNumber,
-                ConfirmedAt = r.ConfirmedAt,
-                ConfirmedByName = r.ConfirmedByName,
-                ReceiptPending = pendingFiles.Contains(r.ReceiptFileId),
-            }).ToList();
-    }
-
     // ────────────────────────────────────────────────────
     // EC-012: Order progress tracking for progress bar
     // ────────────────────────────────────────────────────
