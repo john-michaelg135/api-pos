@@ -4,6 +4,7 @@ using Api.Contracts.Hrms;
 using Api.Contracts.Location;
 using Api.Controllers;
 using Api.Middlewares;
+using Applications.Interfaces;
 using Applications.Services;
 using Domains.Entities;
 using Infrastructures.Externals;
@@ -199,13 +200,14 @@ public class HrmsBranchSyncTests
 
     // ── Location saves ──
 
-    private static (LocationController Controller, Recorder Handler) Controller(PosHarness pos, Func<HttpRequestMessage, HttpStatusCode> respond)
+    private static (LocationController Controller, Recorder Handler) Controller(PosHarness pos, Func<HttpRequestMessage, HttpStatusCode> respond,
+        IPortalUserDirectory? directory = null, string answer = "")
     {
-        var handler = new Recorder(respond);
+        var handler = new Recorder(respond, answer);
         var owner = PosHarness.Staff("portal-admin", "Owner", "Owner", 2, 5, 7);
         owner.IsSuperUser = true;
         pos.SignIn(owner);
-        var controller = new LocationController(new LocationService(pos.Db, pos.Audit), new FakeStaffDirectory(), Sync(pos, handler))
+        var controller = new LocationController(new LocationService(pos.Db, pos.Audit), directory ?? new FakeStaffDirectory(), Sync(pos, handler))
         {
             ControllerContext = new ControllerContext { HttpContext = pos.Accessor.HttpContext! },
         };
@@ -318,6 +320,90 @@ public class HrmsBranchSyncTests
 
         Assert.Equal(allowed, reached);
         Assert.Equal(allowed ? 200 : 401, context.Response.StatusCode);
+    }
+
+    // ── Staff reassignments ──
+
+    private static readonly PortalPosUser Ben = new("portal-ben", "ben.cruz", "Ben", "Cruz", "ben@example.test", "Cashier");
+
+    private static LocationResponseDto At(int id, string type = "Store") => new() { LocationId = id, LocationName = $"Branch {id}", LocationType = type, IsActive = true };
+
+    [Fact]
+    public void Only_a_move_to_another_store_or_bazaar_is_news()
+    {
+        var at = DateTime.UtcNow;
+        var moved = HrmsStaffMove.From("portal-ben", [2], At(5), at)!;
+        Assert.Equal(("portal-ben", 5, (int?)2, at), (moved.PortalUserId, moved.BranchId, moved.PreviousBranchId, moved.AssignedAt));
+
+        Assert.Null(HrmsStaffMove.From("portal-ben", [5], At(5), at));                       // same branch again
+        Assert.Null(HrmsStaffMove.From("portal-ben", [2], At(1, "Commissary"), at));      // HRMS keeps kitchen staff on its own site
+        Assert.Null(HrmsStaffMove.From(" ", [2], At(5), at));
+        Assert.Null(HrmsStaffMove.From("portal-ben", [], At(7, "Bazaar"), at)!.PreviousBranchId);  // first assignment: no previous branch
+        Assert.Equal(2, HrmsStaffMove.From("portal-ben", [2, 5], At(5), at)!.PreviousBranchId); // two branches narrowed to one is a move
+    }
+
+    [Fact]
+    public async Task Reassigning_a_cashier_tells_HRMS_and_passes_on_what_HRMS_did()
+    {
+        using var pos = Seeded();
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = "portal-ben", LocationId = 2, IsPrimary = true, AssignedBy = "portal-admin", AssignedAt = DateTime.UtcNow });
+        pos.Db.SaveChanges();
+        var (controller, handler) = Controller(pos, _ => HttpStatusCode.OK, new FakeStaffDirectory(Ben), "{\"outcome\":\"moved\"}");
+
+        var result = await controller.AssignUserLocation(new AssignUserLocationDto { AuthUserId = "portal-ben", LocationId = 5 });
+
+        Assert.IsType<CreatedAtActionResult>(result);
+        Assert.Equal("ok", Header(controller, "X-Hrms-Sync"));
+        Assert.Equal("moved", Header(controller, "X-Hrms-Outcome"));
+        var sent = Assert.Single(handler.Requests);
+        Assert.Equal("https://hrms.test/api/pos/staff/reassigned", sent.Uri);
+        Assert.Equal($"Bearer {HrmsKey}", sent.Authorization);
+        using var json = JsonDocument.Parse(sent.Body!);
+        Assert.Equal("portal-ben", json.RootElement.GetProperty("portalUserId").GetString());
+        Assert.Equal(5, json.RootElement.GetProperty("branchId").GetInt32());
+        Assert.Equal(2, json.RootElement.GetProperty("previousBranchId").GetInt32());
+    }
+
+    [Fact]
+    public async Task The_assignment_stands_when_HRMS_is_down()
+    {
+        using var pos = Seeded();
+        var (controller, _) = Controller(pos, _ => HttpStatusCode.ServiceUnavailable, new FakeStaffDirectory(Ben));
+
+        var result = await controller.AssignUserLocation(new AssignUserLocationDto { AuthUserId = "portal-ben", LocationId = 5 });
+
+        Assert.IsType<CreatedAtActionResult>(result);
+        Assert.Equal(5, pos.Db.PosUserLocations.Single(a => a.AuthUserId == "portal-ben").LocationId);
+        Assert.Equal("failed", Header(controller, "X-Hrms-Sync"));
+        Assert.Equal("", Header(controller, "X-Hrms-Outcome"));
+    }
+
+    [Fact]
+    public async Task Re_saving_the_same_branch_or_assigning_the_Commissary_sends_nothing()
+    {
+        using var pos = Seeded();
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = "portal-ben", LocationId = 2, IsPrimary = true, AssignedBy = "portal-admin", AssignedAt = DateTime.UtcNow });
+        pos.Db.SaveChanges();
+        var (controller, handler) = Controller(pos, _ => HttpStatusCode.OK, new FakeStaffDirectory(Ben));
+
+        await controller.AssignUserLocation(new AssignUserLocationDto { AuthUserId = "portal-ben", LocationId = 2 });
+        Assert.Equal("skipped", Header(controller, "X-Hrms-Sync"));
+
+        await controller.AssignUserLocation(new AssignUserLocationDto { AuthUserId = "portal-ben", LocationId = 1 });
+        Assert.Equal("skipped", Header(controller, "X-Hrms-Sync"));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task The_HRMS_outcome_is_read_safely()
+    {
+        foreach (var (answer, expected) in new[] { ("{\"outcome\":\"not-linked\"}", "not-linked"), ("", null), ("not json", null), ("[1]", null), ("{\"outcome\":3}", null) })
+        {
+            var client = new HrmsApiClient(new HttpClient(new Recorder(_ => HttpStatusCode.OK, answer)), Settings());
+            var (failure, outcome) = await client.NotifyStaffReassignedAsync(new HrmsStaffReassignedRequest { PortalUserId = "portal-ben", BranchId = 5 });
+            Assert.Null(failure);
+            Assert.Equal(expected, outcome);
+        }
     }
 
     /// <summary>Answers every request with the status the test picks, and keeps what was sent.</summary>

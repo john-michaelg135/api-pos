@@ -15,6 +15,8 @@ public class LocationController : ControllerBase
     // HRMS: "ok", "failed", "off" (not configured) or "skipped" (nothing HRMS uses changed).
     private const string ScmsSyncHeader = "X-Scms-Sync";
     private const string HrmsSyncHeader = "X-Hrms-Sync";
+    // After a staff assignment: what HRMS did with the reassignment (moved, unchanged, not-linked, ...).
+    private const string HrmsOutcomeHeader = "X-Hrms-Outcome";
 
     private readonly ILocationService _locationService;
     private readonly IPortalUserDirectory _portalUserDirectory;
@@ -285,8 +287,16 @@ public class LocationController : ControllerBase
             dto.AssignedBy = assignedBy;
             dto.IsPrimary = true;
             var staffName = $"{targetUser.FirstName} {targetUser.LastName}".Trim();
+            var before = (await _locationService.GetUserLocationsAsync(dto.AuthUserId)).Select(a => a.LocationId).ToList();
             var assignment = await _locationService.AssignUserLocationAsync(
                 dto, string.IsNullOrWhiteSpace(staffName) ? targetUser.Username : staffName, await StaffByIdAsync());
+
+            // The assignment is saved. Tell HRMS the person works somewhere else now; a failure only
+            // sets the headers (HRMS also flags "Sales at a different branch" as a fallback).
+            var hrms = await _locationSync.NotifyHrmsStaffAsync(
+                HrmsStaffMove.From(dto.AuthUserId, before, location, DateTime.UtcNow), HttpContext.RequestAborted);
+            Response.Headers[HrmsSyncHeader] = hrms.Status;
+            if (hrms.Outcome is { Length: > 0 } outcome) Response.Headers[HrmsOutcomeHeader] = outcome;
             return CreatedAtAction(nameof(GetUserLocations), new { authUserId = dto.AuthUserId }, assignment);
         }
         catch (PortalDirectoryNotConfiguredException)
