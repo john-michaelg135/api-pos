@@ -280,6 +280,20 @@ public class PortalValidationCacheTests
         Assert.Equal("app;dur=5.0", RequestTimings.Start(new DefaultHttpContext()).Header(TimeSpan.FromMilliseconds(5)));
     }
 
+    [Fact]
+    public void Server_timing_names_the_staff_directory_apart_from_the_session_check()
+    {
+        // Issue #84: the staff endpoint's external directory wait gets its own entry instead of hiding in "app".
+        var timings = RequestTimings.Start(new DefaultHttpContext());
+        timings.RecordPortal(TimeSpan.FromMilliseconds(1), fromCache: true);
+        timings.RecordDirectory(TimeSpan.FromMilliseconds(480.04));
+        timings.RecordDbCommand(TimeSpan.FromMilliseconds(140));
+
+        Assert.Equal(
+            "portal;dur=1.0;desc=\"cached\", directory;dur=480.0;desc=\"1 read\", db;dur=140.0;desc=\"1 query\", app;dur=700.0",
+            timings.Header(TimeSpan.FromMilliseconds(700)));
+    }
+
     // ---- Issue #70: stop flooding System Logs with "Denied a System request" ----
 
     [Fact]

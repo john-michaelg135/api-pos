@@ -6,7 +6,8 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 namespace Api.Middlewares;
 
 /// <summary>
-/// Where one request's time went (issue #68): the Portal session check, the database and the whole request.
+/// Where one request's time went (issue #68): the Portal session check, the Portal staff directory (issue #84),
+/// the database and the whole request.
 /// Sent as a <c>Server-Timing</c> header, so browser DevTools (Network → Timing) shows it per request.
 /// </summary>
 public sealed class RequestTimings
@@ -15,6 +16,8 @@ public sealed class RequestTimings
     private readonly object _gate = new();
     private double _dbMs;
     private int _dbCommands;
+    private double _directoryMs;
+    private int _directoryReads;
 
     public double? PortalMs { get; private set; }
     /// <summary>True when every Portal answer the request needed was already remembered.</summary>
@@ -24,6 +27,16 @@ public sealed class RequestTimings
     {
         PortalMs = elapsed.TotalMilliseconds;
         PortalFromCache = fromCache;
+    }
+
+    /// <summary>One read of the Portal staff directory (issue #84), which <c>portal</c> (session check only) leaves out.</summary>
+    public void RecordDirectory(TimeSpan elapsed)
+    {
+        lock (_gate)
+        {
+            _directoryMs += elapsed.TotalMilliseconds;
+            _directoryReads++;
+        }
     }
 
     public void RecordDbCommand(TimeSpan elapsed)
@@ -47,11 +60,13 @@ public sealed class RequestTimings
 
     public string Header(TimeSpan total)
     {
-        var parts = new List<string>(3);
+        var parts = new List<string>(4);
         if (PortalMs is { } portal)
             parts.Add($"portal;dur={Ms(portal)};desc=\"{(PortalFromCache ? "cached" : "asked")}\"");
         lock (_gate)
         {
+            if (_directoryReads > 0)
+                parts.Add($"directory;dur={Ms(_directoryMs)};desc=\"{_directoryReads} {(_directoryReads == 1 ? "read" : "reads")}\"");
             if (_dbCommands > 0)
                 parts.Add($"db;dur={Ms(_dbMs)};desc=\"{_dbCommands} {(_dbCommands == 1 ? "query" : "queries")}\"");
         }
