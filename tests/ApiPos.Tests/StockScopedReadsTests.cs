@@ -72,6 +72,55 @@ public class StockScopedReadsTests
         Assert.Equal("Makati Store", Assert.Single(makati).LocationName);
     }
 
+    [Fact]
+    public async Task A_scoped_stock_read_reads_the_callers_branch_assignments_once_per_request()
+    {
+        // Issue #92: the location check, the allowed-branch list and the service each ask for the user; the branch
+        // assignments behind those answers are read once per request, not once per question.
+        using var pos = new PosHarness();
+        Seed(pos);
+        pos.Db.Stocks.Add(new Stock { VariationId = 11, LocationId = 8, Quantity = 5, UpdatedAt = T0 });
+        pos.Db.SaveChanges();
+        var manager = PosHarness.Staff("portal-user-42", "Mira Reyes", "Manager");
+        pos.SignIn(manager);
+        var http = pos.Accessor.HttpContext!;
+
+        Assert.Equal([8], http.GetCurrentUser()!.LocationIds);
+        // An assignment added mid-request is not read again by the same request...
+        pos.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = manager.PortalUserId!, LocationId = 9 });
+        pos.Db.SaveChanges();
+        var rows = Assert.IsType<List<StockResponseDto>>(Assert.IsType<OkObjectResult>(await Controller(pos).GetAllStock(8)).Value);
+        Assert.Equal(8, Assert.Single(rows).LocationId);
+        Assert.Equal([8], http.GetCurrentUser()!.LocationIds);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await Controller(pos).GetAllStock(9)).StatusCode);
+
+        // ...the next request reads it.
+        pos.SignIn(PosHarness.Staff("portal-user-42", "Mira Reyes", "Manager"));
+        Assert.Equal([8, 9], pos.Accessor.HttpContext!.GetCurrentUser()!.LocationIds);
+
+        // A different user placed in the same request's Items (as a middleware does) gets its own read.
+        var other = PosHarness.Staff("portal-user-77", "Ana Cruz", "Manager");
+        pos.Accessor.HttpContext!.Items["CurrentUser"] = other;
+        Assert.Empty(pos.Accessor.HttpContext!.GetCurrentUser()!.LocationIds);
+    }
+
+    [Fact]
+    public async Task A_manually_supplied_unassigned_branch_is_still_denied_on_every_read()
+    {
+        // Issue #92: web-pos now starts the stock read from the assigned branch before the branch directory loads.
+        // The client's location ID proves nothing: the server keeps refusing a branch the caller isn't assigned to.
+        using var pos = new PosHarness();
+        Seed(pos);
+        pos.Db.Stocks.Add(new Stock { VariationId = 11, LocationId = 9, Quantity = 3, UpdatedAt = T0 });
+        pos.Db.SaveChanges();
+        pos.SignIn(PosHarness.Staff("portal-user-42", "Mira Reyes", "Manager"));
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await Controller(pos).GetAllStock(9)).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await Controller(pos).GetAllStock(404)).StatusCode);
+        var mine = Assert.IsType<List<StockResponseDto>>(Assert.IsType<OkObjectResult>(await Controller(pos).GetAllStock(8)).Value);
+        Assert.Empty(mine);
+    }
+
     // ── Receipt history ──
 
     private static void SeedReceipts(PosHarness pos)
