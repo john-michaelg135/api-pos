@@ -374,6 +374,21 @@ public partial class PosDbContext : DbContext
                 .HasDatabaseName(SalesReportSubmissionIndexes.ScheduledFor);
         });
 
+        // ── TransactionSummarySnapshot: issued versions of a provisional summary (issue #98) ──
+        modelBuilder.Entity<TransactionSummarySnapshot>(entity =>
+        {
+            entity.ToTable("TransactionSummarySnapshots");
+            entity.HasKey(e => e.SnapshotId);
+            // Two terminals opening the summary at once still make one version: the second save fails here.
+            entity.HasIndex(e => new { e.OrderId, e.Version }).IsUnique()
+                .HasDatabaseName(TransactionSummarySnapshotIndexes.OrderVersion);
+            entity.Property(e => e.StateFingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Document).IsRequired();
+            entity.Property(e => e.GeneratedByPortalUserId).HasMaxLength(100);
+            entity.Property(e => e.GeneratedByName).HasMaxLength(200);
+            entity.HasOne(e => e.Order).WithMany().HasForeignKey(e => e.OrderId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         // ── CartItem (Sprint 3 — CRMS read endpoint) ──
         modelBuilder.Entity<CartItem>(entity =>
         {
@@ -739,6 +754,13 @@ public partial class PosDbContext : DbContext
     public DbSet<CourierBooking> CourierBookings { get; set; }
     public DbSet<CourierBookingReference> CourierBookingReferences { get; set; }
     public DbSet<CourierBookingEvent> CourierBookingEvents { get; set; }
+    public DbSet<TransactionSummarySnapshot> TransactionSummarySnapshots { get; set; }
+}
+
+/// <summary>The constraint that keeps one row per summary version of an order.</summary>
+public static class TransactionSummarySnapshotIndexes
+{
+    public const string OrderVersion = "IX_TransactionSummarySnapshots_OrderId_Version";
 }
 
 /// <summary>Constraint names the GCash save maps to a field-level refusal.</summary>
