@@ -42,10 +42,25 @@ public class LocationController : ControllerBase
         Response.Headers[HrmsSyncHeader] = report.Hrms.Status;
     }
 
+    // Reads the Portal staff directory, timed as Server-Timing "directory" (issue #84): the session check's
+    // "portal" entry doesn't include it, so without this the wait only shows inside "app".
+    private async Task<IReadOnlyList<PortalPosUser>> ListStaffAsync(CancellationToken cancellationToken)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            return await _portalUserDirectory.ListEligiblePosUsersAsync(cancellationToken);
+        }
+        finally
+        {
+            RequestTimings.For(HttpContext)?.RecordDirectory(System.Diagnostics.Stopwatch.GetElapsedTime(started));
+        }
+    }
+
     // Everyone with POS access, by Portal user id; their roles decide the one-per-role limit.
     private async Task<IReadOnlyDictionary<string, PortalPosUser>> StaffByIdAsync()
     {
-        var staff = await _portalUserDirectory.ListEligiblePosUsersAsync(HttpContext.RequestAborted);
+        var staff = await ListStaffAsync(HttpContext.RequestAborted);
         return staff.GroupBy(user => user.Id, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
     }
@@ -166,7 +181,7 @@ public class LocationController : ControllerBase
         IReadOnlyList<PortalPosUser> staff;
         try
         {
-            staff = await _portalUserDirectory.ListEligiblePosUsersAsync(cancellationToken);
+            staff = await ListStaffAsync(cancellationToken);
         }
         catch (PortalDirectoryNotConfiguredException)
         {
