@@ -2640,6 +2640,52 @@ namespace api_pos.Migrations
                     b.ToTable("StockTransferItems");
                 });
 
+            modelBuilder.Entity("Domains.Entities.TransactionSummarySnapshot", b =>
+                {
+                    b.Property<int>("SnapshotId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("SnapshotId"));
+
+                    b.Property<string>("Document")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("GeneratedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("GeneratedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("GeneratedByPortalUserId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<int?>("LocationId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("OrderId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("StateFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("SnapshotId");
+
+                    b.HasIndex("OrderId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("IX_TransactionSummarySnapshots_OrderId_Version");
+
+                    b.ToTable("TransactionSummarySnapshots", (string)null);
+                });
+
             modelBuilder.Entity("Domains.Entities.CartItem", b =>
                 {
                     b.HasOne("Domains.Entities.ProductVariation", "Variation")
@@ -2993,6 +3039,17 @@ namespace api_pos.Migrations
                         .IsRequired();
 
                     b.Navigation("Transfer");
+                });
+
+            modelBuilder.Entity("Domains.Entities.TransactionSummarySnapshot", b =>
+                {
+                    b.HasOne("Domains.Entities.Order", "Order")
+                        .WithMany()
+                        .HasForeignKey("OrderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Order");
                 });
 
             modelBuilder.Entity("Domains.Entities.CourierBooking", b =>

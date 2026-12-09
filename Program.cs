@@ -88,6 +88,15 @@ builder.Services.AddHttpClient(NeonAuthPasswordVerifier.HttpClientName, client =
 // Sprint 2
 builder.Services.AddScoped<IPosStaffIdentity, PosStaffIdentity>();
 builder.Services.AddScoped<IOrderManagementService, OrderManagementService>();
+// Provisional Transaction Summaries (issue #98), not BIR invoices. Business details come from TXN_SUMMARY_*
+// variables; see TRANSACTION-SUMMARY.md. The NON-VAT status stays off until TXN_SUMMARY_NON_VAT_VERIFIED=true.
+builder.Services.AddSingleton(Applications.TransactionSummaries.TransactionSummaryOptions.FromEnvironment(Environment.GetEnvironmentVariable));
+builder.Services.AddScoped<Applications.TransactionSummaries.ITransactionSummaryService>(sp => new Applications.TransactionSummaries.TransactionSummaryService(
+    sp.GetRequiredService<Infrastructures.Persistence.PosDbContext>(),
+    sp.GetRequiredService<IHttpContextAccessor>(),
+    sp.GetRequiredService<Applications.TransactionSummaries.TransactionSummaryOptions>(),
+    sp.GetRequiredService<IAuditLogService>(),
+    sp.GetRequiredService<ILogger<Applications.TransactionSummaries.TransactionSummaryService>>()));
 builder.Services.AddScoped<IInventoryService, InventoryService>();
 // Reports:RetailOverviewEnabled (default off): the Retail Overview is slow to build, so it is turned off for now.
 builder.Services.AddSingleton(Applications.Services.ReportSettings.From(builder.Configuration));
