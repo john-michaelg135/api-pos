@@ -9,7 +9,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace Api.Controllers;
 
 public sealed record ProbeAdvisorTurnDto(string? Role, string? Text);
-public sealed record ProbeAdvisorAskDto(List<ProbeAdvisorTurnDto>? Messages, int? LocationId, string? Intent);
+/// <param name="RestockRef">The latest restock list shown in this conversation, from its answer's done event (issue #96).</param>
+public sealed record ProbeAdvisorAskDto(List<ProbeAdvisorTurnDto>? Messages, int? LocationId, string? Intent, long? RestockRef = null);
 
 /// <summary>
 /// Copilot on the Probe page (issue #46): one question about the branch, answered as an NDJSON stream from the
@@ -26,6 +27,8 @@ public class ProbeAdvisorController : ControllerBase
     public const string Unavailable = "Copilot couldn't answer just now. Try again.";
     public const string NotSetUp = "Copilot isn't set up yet.";
     public const string RestockFallback = "Copilot couldn't write advice just now. The list above comes from your sales and stock.";
+    /// <summary>When the model's answer came out empty (all of it left out), so cards never stand in for an answer (issue #96).</summary>
+    public const string NoText = "Copilot didn't write an answer to that. Try asking again in other words.";
     public const string Busy = "Copilot is busy answering other questions. Try again in a few seconds; this didn't use one of today's questions.";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -100,7 +103,8 @@ public class ProbeAdvisorController : ControllerBase
         return Ok(new { left, cap = ProbeAdvisorService.DailyCap, configured = _model.Configured });
     }
 
-    // POST api-pos/probe/advisor — ask Copilot. NDJSON events: restock, text, cutoff, error, done.
+    // POST api-pos/probe/advisor — ask Copilot. NDJSON events: restock, text, cutoff, error, done (with restockRef when
+    // this answer showed cards, for a follow-up to send back).
     [HttpPost]
     public async Task<IActionResult> Ask([FromBody] ProbeAdvisorAskDto? body)
     {
@@ -157,7 +161,7 @@ public class ProbeAdvisorController : ControllerBase
             })
             { StatusCode = StatusCodes.Status429TooManyRequests };
 
-        await StreamAsync(viewer!, scope!, turns, restockAsked, kind == ProbeAskKind.Mixed, reservation, now);
+        await StreamAsync(viewer!, scope!, turns, restockAsked, kind == ProbeAskKind.Mixed, reservation, now, body.RestockRef);
         return new EmptyResult();
     }
 
@@ -190,13 +194,16 @@ public class ProbeAdvisorController : ControllerBase
         await Response.Body.FlushAsync(CancellationToken.None);
     }
 
-    private async Task StreamAsync(ProbeViewer viewer, ProbeScope scope, List<ProbeChatTurn> turns, bool restockAsked, bool mixed, ProbeAdvisorReservation reservation, DateTime now)
+    private async Task StreamAsync(ProbeViewer viewer, ProbeScope scope, List<ProbeChatTurn> turns, bool restockAsked, bool mixed, ProbeAdvisorReservation reservation, DateTime now,
+        long? restockRef)
     {
         var aborted = HttpContext.RequestAborted;
         StartStream();
 
         var used = new List<object>();
         ProbeRestockList? restock = null;
+        // The cards this answer showed, if any: what the row keeps for a follow-up to refer to (issue #96).
+        ProbeRestockList? shownList = null;
         var text = new StringBuilder();
         var model = (string?)null;
         var settled = false;
@@ -212,7 +219,7 @@ public class ProbeAdvisorController : ControllerBase
         {
             if (settled) return;
             settled = true;
-            try { await _advisor.FinishAsync(viewer, scope, reservation, used, restock ?? _advisor.RestockShown, text.ToString(), model, now, CancellationToken.None); }
+            try { await _advisor.FinishAsync(viewer, scope, reservation, used, shownList ?? _advisor.RestockShown, text.ToString(), model, now, CancellationToken.None, shownList is not null); }
             catch { _logger.LogError("Copilot could not log an answer."); }
         }
 
@@ -224,6 +231,7 @@ public class ProbeAdvisorController : ControllerBase
                 {
                     restock = await _advisor.RestockAsync(viewer, scope, now, aborted);
                     await WriteAsync(RestockEvent(restock));
+                    shownList = restock;
                 }
                 catch (Exception) when (!aborted.IsCancellationRequested)
                 {
@@ -234,11 +242,14 @@ public class ProbeAdvisorController : ControllerBase
             ProbeChatAnswer? answer = null;
             if (_model.Configured)
             {
+                // An earlier restock pick reads as the question it stands for, and an answer that was only cards as such (issue #96).
                 var asked = ProbeAdvisorService.TrimTurns(turns);
+                // The list a follow-up asks about, as it was shown; only this person's, for this branch (issue #96).
+                var (earlierState, earlier) = restockAsked
+                    ? (ProbeEarlierRestockState.None, null)
+                    : await _advisor.EarlierRestockAsync(viewer, scope, restockRef, aborted);
                 // Orders named in the conversation and the model report are read fresh for this scope (issue #55).
-                var snapshot = await _advisor.SnapshotAsync(viewer, scope, restock, now, asked, aborted);
-                if (restockAsked)
-                    asked[^1] = new ProbeChatTurn("user", "Predictive restocking: which items should I request, and why? Explain the restock list.");
+                var snapshot = await _advisor.SnapshotAsync(viewer, scope, restock, now, asked, aborted, earlierState, earlier);
                 answer = await _model.StartAsync(new ProbeChatRequest
                 {
                     System = $"{ProbeAdvisorService.SystemFor(viewer, scope)}{(mixed ? "\n" + ProbeAdvisorScope.MixedNote : "")}\n\n## Branch snapshot\n{snapshot}",
@@ -248,7 +259,7 @@ public class ProbeAdvisorController : ControllerBase
                     RunTool = async (call, ct) =>
                     {
                         used.Add(new { name = call.Name, input = call.Arguments.Length > 500 ? call.Arguments[..500] : call.Arguments });
-                        return await _advisor.RunToolAsync(viewer, scope, call, list => WriteAsync(RestockEvent(list)), now, ct);
+                        return await _advisor.RunToolAsync(viewer, scope, call, list => { shownList = list; return WriteAsync(RestockEvent(list)); }, now, ct);
                     },
                 }, aborted);
             }
@@ -283,6 +294,8 @@ public class ProbeAdvisorController : ControllerBase
                 await foreach (var delta in answer.Rest.WithCancellation(aborted))
                     await Send(code.Push(delta));
                 await Send(code.End());
+                // Cards, or code left out, never stand in for the answer asked for (issue #96).
+                if (string.IsNullOrWhiteSpace(text.ToString())) await Send(NoText);
             }
             catch (OperationCanceledException) when (aborted.IsCancellationRequested)
             {
@@ -297,7 +310,7 @@ public class ProbeAdvisorController : ControllerBase
             }
 
             await Finish();
-            await WriteAsync(new { type = "done", left = reservation.Left, model });
+            await WriteAsync(new { type = "done", left = reservation.Left, model, restockRef = shownList is null ? (long?)null : reservation.Id });
         }
         catch (OperationCanceledException) when (aborted.IsCancellationRequested)
         {

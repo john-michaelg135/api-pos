@@ -537,7 +537,9 @@ public class ProbeAdvisorTests
         var events = Events(controller);
         Assert.Equal(["restock", "text", "text", "done"], events.Select(e => e.GetProperty("type").GetString()));
         var card = events[0].GetProperty("items")[0];
-        Assert.Equal(18, card.GetProperty("suggested").GetInt32());
+        // The endpoint reads the clock while the sales are seeded around a fixed day, so the pace (and with it the
+        // request) depends on today: check the rule, predicted − 12 on hand − 10 requested, not one number.
+        Assert.Equal(card.GetProperty("predicted").GetInt32() - 12 - 10, card.GetProperty("suggested").GetInt32());
         Assert.StartsWith("/stock-management?", card.GetProperty("href").GetString());
         Assert.Equal(39, events[^1].GetProperty("left").GetInt32());
         Assert.Contains("Restock list", sent!.System);
@@ -766,5 +768,222 @@ public class ProbeAdvisorTests
         yield return " and";
         stop.Cancel();
         stop.Token.ThrowIfCancellationRequested();
+    }
+
+    // ── Follow-ups about the restock list (issue #96) ──
+
+    private static ProbeChatAnswer Reply(string first) => new() { Model = "llama", First = first, Rest = Pieces() };
+
+    private static long? RestockRef(ProbeAdvisorController controller)
+    {
+        var done = Events(controller).Last(e => e.GetProperty("type").GetString() == "done");
+        return done.TryGetProperty("restockRef", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt64() : null;
+    }
+
+    /// <summary>
+    /// The restock pick, answered: its reference, as the drawer keeps it for the next question, and the first card.
+    /// (The endpoint reads the clock, so the card's figures are read from the stream rather than assumed.)
+    /// </summary>
+    private static async Task<(long Ref, JsonElement Card)> PickRestock(PosHarness pos, string role = "Manager", int[]? branches = null, int? locationId = null)
+    {
+        var controller = Controller(pos, new FakeChat(_ => Task.FromResult<ProbeChatAnswer?>(Reply("Request the jar."))), role, branches);
+        await controller.Ask(Ask("Predictive restocking", "restock", locationId));
+        var card = Events(controller)[0].GetProperty("items")[0];
+        return (RestockRef(controller) ?? throw new InvalidOperationException("no restockRef"), card);
+    }
+
+    private const string EarlierHead = "## Restock list shown earlier in this chat";
+
+    private const string HowQuestion = "How did you calculate the predicted demand and the suggested request? How confident are you with the accuracy of your basis?";
+
+    private static ProbeAdvisorAskDto FollowUp(string question, long? restockRef, int? locationId = null) =>
+        new([new ProbeAdvisorTurnDto("user", "Predictive restocking"), new ProbeAdvisorTurnDto("assistant", "Request the jar."), new ProbeAdvisorTurnDto("user", question)],
+            locationId, null, restockRef);
+
+    [Fact]
+    public void An_item_line_gives_every_input_and_step_behind_its_figures()
+    {
+        var fact = Fact(available: 12, open: 10, pace: 4m);
+        var item = Assert.Single(ProbeRestockForecast.Build([fact], [fact], [new(1, 56, "Steady at 4 a day.")], Branch(), withLinks: true).Items);
+
+        var line = ProbeAdvisorService.ItemLine(item, withBranch: false);
+
+        Assert.Contains("on hand 12; already requested 10", line);
+        Assert.Contains("112 units sold in the last 28 days; average pace 4 a day (over the last 14 days), so 40 over 10 days", line);
+        Assert.Contains("Predicted sales, next 10 days: 56, from the AI forecast", line);
+        Assert.Contains("accepted from 20 to 80", line);
+        Assert.Contains("56 predicted − 12 on hand − 10 already requested = 34", line);
+        Assert.Contains("12 ÷ (56 ÷ 10 a day), rounded down = 2; priority High", line);
+    }
+
+    [Fact]
+    public void An_average_pace_item_says_why_the_AI_forecast_was_not_used()
+    {
+        var sent = Fact(UbeJar);
+        var rejected = Fact(UbeTub, name: "Ube Tub (500g)");
+        var notSent = Fact(13, name: "Ube Halaya (tub)");
+        var list = ProbeRestockForecast.Build([sent, rejected, notSent], [sent, rejected], [new(2, 500, null)], Branch(), withLinks: true);
+
+        string Line(int variation) => ProbeAdvisorService.ItemLine(list.Items.Single(i => i.VariationId == variation), false);
+        Assert.Contains("gave no usable forecast", Line(UbeJar));
+        Assert.Contains("outside the accepted range", Line(UbeTub));
+        Assert.Contains("not among the 15 items", Line(13));
+    }
+
+    [Fact]
+    public void The_method_names_the_actual_rules_and_has_no_accuracy_figure()
+    {
+        var method = ProbeAdvisorService.RestockMethod;
+
+        Assert.Contains("units sold in the last 14 days ÷ 14", method);
+        Assert.Contains("3 days for a request to arrive", method);
+        Assert.Contains("predicted sales − on hand − already requested, at most 10,000", method);
+        Assert.Contains("No accuracy measure is kept", method);
+        Assert.Contains("not this forecast", method);
+        Assert.DoesNotContain("%", method);
+    }
+
+    [Fact]
+    public void Earlier_turns_keep_their_meaning_for_the_model()
+    {
+        var turns = ProbeAdvisorService.TrimTurns([new("user", "Predictive restocking"), new("assistant", ""), new("user", "Why the jar?")]);
+
+        Assert.Equal(ProbeAdvisorService.RestockAsk, turns[0].Text);
+        Assert.Equal(ProbeAdvisorService.CardsOnly, turns[1].Text);
+        Assert.Equal("Why the jar?", turns[2].Text);
+    }
+
+    [Fact]
+    public async Task A_follow_up_is_answered_from_the_list_that_was_shown_without_showing_the_cards_again()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var (reference, card) = await PickRestock(pos);
+        int Shown(string name) => card.GetProperty(name).GetInt32();
+        // The stock changes after the cards were shown: the explanation still follows the cards.
+        pos.Db.Stocks.Single(s => s.LocationId == Antipolo && s.VariationId == UbeJar).Quantity = 5;
+        pos.Db.SaveChanges();
+
+        ProbeChatRequest? sent = null;
+        var controller = Controller(pos, new FakeChat(r => { sent = r; return Task.FromResult<ProbeChatAnswer?>(Reply("The jar sells about 4 a day.")); }));
+        await controller.Ask(FollowUp(HowQuestion, reference));
+
+        var events = Events(controller);
+        Assert.DoesNotContain(events, e => e.GetProperty("type").GetString() == "restock");
+        Assert.Equal("The jar sells about 4 a day.", AnswerText(controller));
+        Assert.Null(RestockRef(controller));
+        Assert.Contains(EarlierHead, sent!.System);
+        Assert.Equal(12, Shown("available"));
+        Assert.Contains("on hand 12; already requested 10", sent.System); // as shown, not the 5 counted since
+        Assert.Contains($"{Shown("predicted")} predicted − 12 on hand − 10 already requested = {Shown("suggested")}", sent.System);
+        Assert.Contains("## How the restock list is worked out", sent.System);
+        Assert.Contains("## Forecast accuracy", sent.System);
+        Assert.Contains("## Restock follow-ups", sent.System);
+        Assert.Equal(ProbeAdvisorService.RestockAsk, sent.Turns[0].Text);
+        Assert.Equal(HowQuestion, sent.Turns[^1].Text);
+    }
+
+    [Fact]
+    public async Task A_look_up_on_a_follow_up_labels_fresh_figures_and_shows_cards_only_when_asked()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var (reference, _) = await PickRestock(pos);
+        pos.Db.Stocks.Single(s => s.LocationId == Antipolo && s.VariationId == UbeJar).Quantity = 5;
+        pos.Db.SaveChanges();
+
+        string? quiet = null;
+        var explain = Controller(pos, new FakeChat(async r =>
+        {
+            quiet = await r.RunTool!(new ProbeToolCall("1", "restockForecast", "{}"), default);
+            return Reply("Since the cards, the count fell.");
+        }));
+        await explain.Ask(FollowUp("Why is the jar urgent?", reference));
+
+        Assert.DoesNotContain(Events(explain), e => e.GetProperty("type").GetString() == "restock");
+        Assert.Equal("Since the cards, the count fell.", AnswerText(explain));
+        using var result = JsonDocument.Parse(quiet!);
+        Assert.Contains("on hand 12 → 5", result.RootElement.GetProperty("changesFromEarlierList")[0].GetString());
+        Assert.Contains("worked out now", result.RootElement.GetProperty("note").GetString());
+
+        var refresh = Controller(pos, new FakeChat(async r =>
+        {
+            await r.RunTool!(new ProbeToolCall("1", "restockForecast", "{\"showCards\":true}"), default);
+            return Reply("Here is the list again.");
+        }));
+        await refresh.Ask(FollowUp("Show me the list again", reference));
+
+        var events = Events(refresh);
+        Assert.Equal(["restock", "text", "done"], events.Select(e => e.GetProperty("type").GetString()));
+        Assert.Equal(5, events[0].GetProperty("items")[0].GetProperty("available").GetInt32());
+        Assert.NotNull(RestockRef(refresh)); // the next follow-up refers to these cards
+    }
+
+    [Fact]
+    public async Task Without_an_earlier_list_the_look_up_still_shows_its_cards()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var controller = Controller(pos, new FakeChat(async r =>
+        {
+            await r.RunTool!(new ProbeToolCall("1", "restockForecast", "{}"), default);
+            return Reply("Request the jar.");
+        }));
+
+        await controller.Ask(Ask("What should I restock?"));
+
+        Assert.Equal("restock", Events(controller)[0].GetProperty("type").GetString());
+        Assert.NotNull(RestockRef(controller));
+    }
+
+    [Fact]
+    public async Task Another_branch_or_person_never_reads_back_the_list()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var (reference, _) = await PickRestock(pos, "General Manager", [], Antipolo);
+
+        ProbeChatRequest? sent = null;
+        var other = Controller(pos, new FakeChat(r => { sent = r; return Task.FromResult<ProbeChatAnswer?>(Reply("Ok.")); }), "General Manager", []);
+        await other.Ask(FollowUp(HowQuestion, reference, Cainta));
+        Assert.DoesNotContain(EarlierHead, sent!.System);
+        Assert.Contains("can't be read back now", sent.System);
+
+        pos.Db.ProbeAdvisorMessages.Single(m => m.Id == reference).StaffId = "someone-else";
+        pos.Db.SaveChanges();
+        var same = Controller(pos, new FakeChat(r => { sent = r; return Task.FromResult<ProbeChatAnswer?>(Reply("Ok.")); }), "General Manager", []);
+        await same.Ask(FollowUp(HowQuestion, reference, Antipolo));
+        Assert.DoesNotContain(EarlierHead, sent.System);
+        Assert.Contains("can't be read back now", sent.System);
+    }
+
+    [Fact]
+    public void A_list_from_an_earlier_day_says_its_figures_may_have_changed()
+    {
+        var fact = Fact();
+        var list = ProbeRestockForecast.Build([fact], [], [], Branch(), withLinks: true);
+        var earlier = ProbeAdvisorService.ReadEarlier(1, Now.AddDays(-1), ProbeRestockForecast.ReviewJson(list), "Antipolo Store Branch")!;
+
+        Assert.Contains("from an earlier day", ProbeAdvisorService.EarlierLines(earlier, false, Now));
+        var today = ProbeAdvisorService.ReadEarlier(1, Now.AddHours(-1), ProbeRestockForecast.ReviewJson(list), "Antipolo Store Branch")!;
+        Assert.DoesNotContain("from an earlier day", ProbeAdvisorService.EarlierLines(today, false, Now));
+        Assert.Null(ProbeAdvisorService.ReadEarlier(1, Now, ProbeRestockForecast.ReviewJson(list, shown: false), "x"));
+        Assert.Null(ProbeAdvisorService.ReadEarlier(1, Now, "[]", "x"));
+    }
+
+    [Fact]
+    public async Task Cards_never_stand_in_for_an_empty_answer()
+    {
+        using var pos = new PosHarness();
+        Seed(pos);
+        var controller = Controller(pos, new FakeChat(async r =>
+        {
+            await r.RunTool!(new ProbeToolCall("1", "restockForecast", "{}"), default);
+            return Reply("   ");
+        }));
+
+        await controller.Ask(Ask("What should I restock?"));
+
+        Assert.Contains(ProbeAdvisorController.NoText, AnswerText(controller));
     }
 }

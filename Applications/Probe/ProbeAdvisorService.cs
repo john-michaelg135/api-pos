@@ -13,6 +13,23 @@ namespace Applications.Probe;
 public sealed record ProbeAdvisorReservation(long Id, string Question, string OperationId, int Left);
 
 /// <summary>
+/// A restock list shown earlier in this conversation, read back from the question it was shown with (issue #96): the
+/// figures as they were then, never recalculated. Only the person who asked, about the same branch, can read it back.
+/// </summary>
+public sealed record ProbeEarlierRestock(long Ref, DateTime WorkedOutAt, string ScopeName, IReadOnlyList<ProbeRestockItem> Items,
+    IReadOnlySet<string> Shown, int More, int Covered);
+
+/// <summary>What became of the restock list a follow-up refers to.</summary>
+public enum ProbeEarlierRestockState
+{
+    /// <summary>The conversation hasn't shown a list.</summary>
+    None,
+    Found,
+    /// <summary>A list was referred to but can't be read back (another person's or branch's, not kept, or unreadable).</summary>
+    Unavailable,
+}
+
+/// <summary>
 /// Copilot on the Probe page (issue #46), ported from CREOMS's advisor (features/ai-insights/advisor). Advice only:
 /// it reads the branch's stored Probe runs and live figures, and can't change anything or send a stock request.
 /// </summary>
@@ -41,6 +58,16 @@ public sealed class ProbeAdvisorService
         "\"Open a Stock Request\" button shown above your answer. Never promise refunds, discounts or replacements.\n" +
         "For restocking, explain the restock list you were given: which items are most urgent and why, using the forecast reasons. " +
         "Never change a suggested quantity and never add an item that isn't in the list.\n" +
+        "## Restock follow-ups\n" +
+        "Answer the question the person actually asked: how a figure was worked out, why an item is urgent, how two items compare, or how sure the forecast is. " +
+        "Showing the cards again is not an answer. For a list shown earlier in this chat, use the \"Restock list shown earlier\" section: its figures are as they were " +
+        "when it was shown. Explain them with the rules in \"How the restock list is worked out\", naming the item's own inputs (on hand, already requested, " +
+        "sales history, average pace, forecast source) and keeping the predicted sales apart from the suggested request. " +
+        "Explaining these figures and the arithmetic behind them in plain words is part of your job, not code. " +
+        "Call restockForecast only to show or refresh the list, when the person asks for that, or when no earlier list is available. Its figures are worked out " +
+        "just now: say so, and name any change from the earlier list rather than mixing the two. " +
+        "On accuracy, use only the \"Forecast accuracy\" section; never give a confidence percentage, error rate or range it doesn't hold, and never use the anomaly model's accuracy report for the forecast.\n" +
+        "Stock in a stored Probe run is as of when that run was worked out. For an item on a restock list, quote that list's on-hand figure; if a stored run says otherwise, say the two are from different times.\n" +
         "End with one to three next actions. Give each one its link as a markdown link, using only paths that appear in the data, e.g. [Open Stock Management](/stock-management). " +
         "The link text is always the page's name, e.g. [Stock Management – Stock Losses](/stock-management?tab=losses); never write a path as plain text.\n" +
         "Be brief: short paragraphs or a few bullet points. Money is in Philippine pesos (₱). Reply in the language the person writes in (English, Filipino or Taglish).\n" +
@@ -77,6 +104,7 @@ public sealed class ProbeAdvisorService
 
     private readonly Dictionary<int, ProbeFacts> _factsCache = new();
     private ProbeRestockList? _restockCache;
+    private ProbeEarlierRestock? _earlier;
 
     public ProbeAdvisorService(PosDbContext db, ProbeInsightService insights, Anomaly.ProbeAnomalyAlertService alerts, ProbeFactsLoader facts,
         ProbeRestockForecast restock, IAuditLogService audit, Anomaly.ProbeAnomalyModelStore? models = null)
@@ -140,13 +168,14 @@ public sealed class ProbeAdvisorService
     }
 
     /// <summary>Keeps the answer with the person's name and records it in the audit log.</summary>
+    /// <param name="restockShown">Whether <paramref name="restock"/> was shown as cards with this answer, so a follow-up may refer to it.</param>
     public async Task FinishAsync(ProbeViewer viewer, ProbeScope scope, ProbeAdvisorReservation reservation, IReadOnlyList<object> tools,
-        ProbeRestockList? restock, string answer, string? model, DateTime nowUtc, CancellationToken ct = default)
+        ProbeRestockList? restock, string answer, string? model, DateTime nowUtc, CancellationToken ct = default, bool restockShown = true)
     {
         var row = await _db.ProbeAdvisorMessages.FirstOrDefaultAsync(m => m.Id == reservation.Id, ct);
         if (row is null) return;
         row.Tools = JsonSerializer.Serialize(tools, Json);
-        row.Restock = restock is null ? "[]" : ProbeRestockForecast.ReviewJson(restock);
+        row.Restock = restock is null ? "[]" : ProbeRestockForecast.ReviewJson(restock, restockShown);
         row.Answer = answer;
         row.Model = model;
         row.Status = ProbeAdvisorStatuses.Answered;
@@ -182,10 +211,21 @@ public sealed class ProbeAdvisorService
         return masked.Length > MaxMessageChars ? masked[..MaxMessageChars] : masked;
     }
 
-    /// <summary>The last <see cref="MaxTurns"/> turns, masked and cut.</summary>
+    /// <summary>The restock pick as the model reads it, in this question and in earlier ones.</summary>
+    public const string RestockAsk = "Predictive restocking: which items should I request, and why? Explain the restock list.";
+
+    /// <summary>An answer that showed only cards (no text came, or it was lost), so the conversation still alternates.</summary>
+    public const string CardsOnly = "(Showed the restock cards, without a written answer.)";
+
+    /// <summary>
+    /// The last <see cref="MaxTurns"/> turns, masked and cut. An earlier restock pick reads as the question it stands for,
+    /// and an empty answer as the cards it showed (issue #96).
+    /// </summary>
     public static List<ProbeChatTurn> TrimTurns(IReadOnlyList<ProbeChatTurn> turns) =>
         turns.Skip(Math.Max(0, turns.Count - MaxTurns))
-            .Select(t => new ProbeChatTurn(t.Role, MaskedTurnText(t.Role == "assistant" ? ProbeAdvisorScope.WithoutCode(t.Text) : t.Text)))
+            .Select(t => t.Role == "assistant"
+                ? new ProbeChatTurn(t.Role, string.IsNullOrWhiteSpace(t.Text) ? CardsOnly : MaskedTurnText(ProbeAdvisorScope.WithoutCode(t.Text)))
+                : new ProbeChatTurn(t.Role, t.Text.Trim() == RestockQuestion ? RestockAsk : MaskedTurnText(t.Text)))
             .ToList();
 
     /// <summary>The instructions, who is asking, and the pages their links may go to.</summary>
@@ -206,19 +246,189 @@ public sealed class ProbeAdvisorService
 
     public ProbeRestockList? RestockShown => _restockCache;
 
+    /// <summary>Items of an earlier list described in full; the rest are counted.</summary>
+    public const int EarlierMax = 10;
+
+    private static string Units(int n) => n == 1 ? "1 unit" : $"{n} units";
+
+    /// <summary>How one item's forecast was arrived at, in words the model can repeat.</summary>
+    public static string SourceText(ProbeRestockItem i) => i.Source == ProbeRestockForecast.AiSource
+        ? "AI forecast (it passed the check against the average pace)"
+        : i.Fallback switch
+        {
+            ProbeRestockForecast.OutOfRange => "average pace (the AI's forecast was outside the accepted range, so it was not used)",
+            ProbeRestockForecast.NoAnswer => "average pace (the AI gave no usable forecast for it)",
+            _ => $"average pace (it was not among the {ProbeRestockForecast.Candidates} items running out soonest that are sent to the AI)",
+        };
+
+    /// <summary>
+    /// One item with every input and step behind its figures (issue #96): what code worked out, so an explanation can
+    /// follow it rather than guess. Nothing here is recalculated: it is the item as it was listed.
+    /// </summary>
+    public static string ItemLine(ProbeRestockItem i, bool withBranch)
+    {
+        var h = ProbeRestockForecast.HorizonDays;
+        var paceNext = (int)Math.Ceiling(i.Pace * h);
+        var low = (int)Math.Floor(paceNext * ProbeRestockForecast.MinShare);
+        var high = (int)Math.Ceiling(paceNext * ProbeRestockForecast.MaxShare);
+        var shortBy = i.Predicted - i.Available;
+        var pace = i.Pace.ToString("0.#", CultureInfo.InvariantCulture);
+        var capped = shortBy - i.OpenRequested > i.Suggested ? $" (capped at {ProbeRestockForecast.MaxRequest:N0})" : "";
+        return $"- {i.Name}{(withBranch ? $" at {i.Branch}" : "")}: on hand {i.Available}; already requested {i.OpenRequested}. " +
+               $"Sales history: {Units(i.SoldLast28Days)} sold in the last {ProbeRestockForecast.HistoryDays} days; average pace {pace} a day " +
+               $"(over the last {i.PaceDays} days), so {paceNext} over {h} days. " +
+               $"Predicted sales, next {h} days: {i.Predicted}, from the {SourceText(i)}; an AI forecast was accepted from {low} to {high}" +
+               $"{(i.Reason is null ? "" : $"; AI's reason: {i.Reason}")}. " +
+               $"Suggested request: {i.Predicted} predicted − {i.Available} on hand − {i.OpenRequested} already requested = {i.Suggested}{capped}. " +
+               $"Days left: {i.Available} ÷ ({i.Predicted} ÷ {h} a day), rounded down = {i.DaysLeft}; priority {(i.Priority == "high" ? "High" : "Watch")}.";
+    }
+
     private static string RestockLines(ProbeRestockList list, bool withBranch)
     {
         if (list.Items.Count == 0)
             return $"Nothing at {list.ScopeName} needs a request in the next {ProbeRestockForecast.HorizonDays} days." +
                    (list.Covered > 0 ? $" {list.Covered} items are already covered by open requests." : "");
-        var lines = list.Items.Select(i =>
-            $"- {i.Name}{(withBranch ? $" at {i.Branch}" : "")}: {i.Available} on hand, {i.OpenRequested} already requested, " +
-            $"{i.Predicted} expected to sell in the next {ProbeRestockForecast.HorizonDays} days ({(i.Source == ProbeRestockForecast.AiSource ? "AI forecast" : "average pace")}" +
-            $"{(i.Reason is null ? "" : $": {i.Reason}")}), about {i.DaysLeft} days left, suggested request {i.Suggested}, priority {i.Priority}.");
+        var lines = list.Items.Select(i => ItemLine(i, withBranch));
         var tail = new List<string>();
         if (list.More > 0) tail.Add($"{list.More} more items need a request (see /stock-management).");
         if (list.Covered > 0) tail.Add($"{list.Covered} items are already covered by open requests.");
         return string.Join("\n", lines.Concat(tail));
+    }
+
+    /// <summary>The rules behind every restock list, from the code that works it out (issue #96).</summary>
+    public static readonly string RestockMethod =
+        "## How the restock list is worked out\n" +
+        "- Inputs, read for this branch when the list is worked out: stock on hand now (a count below zero counts as 0); stock already requested " +
+        "(requests still open: sending, submitted, approved or in transit; the approved quantity once approved, otherwise the quantity asked for); " +
+        $"and every sale that took stock, completed or not (cancelled and voided sales left out).\n" +
+        $"- Average pace: units sold in the last {ProbeRestockForecast.PaceDays} days ÷ {ProbeRestockForecast.PaceDays}, one decimal " +
+        $"(an item with no sale in those days uses the last {ProbeRestockForecast.HistoryDays} days ÷ {ProbeRestockForecast.HistoryDays}). " +
+        $"Over the {ProbeRestockForecast.HorizonDays} days that is the pace × {ProbeRestockForecast.HorizonDays}, rounded up.\n" +
+        $"- The {ProbeRestockForecast.HorizonDays} days are {ProbeRestockForecast.LeadTimeDays} days for a request to arrive (an assumption, not a measured delivery time) " +
+        $"plus {ProbeRestockForecast.CoverDays} days the delivery should last.\n" +
+        $"- AI forecast: the {ProbeRestockForecast.Candidates} items that run out soonest at the average pace are sent to the AI with their units sold on each of the last " +
+        $"{ProbeRestockForecast.HistoryDays} days, the weekday those days start on, stock on hand, stock already requested and the average pace. It predicts their sales over the " +
+        $"next {ProbeRestockForecast.HorizonDays} days. A prediction is kept only as a whole number from half (rounded down) to double (rounded up) the average pace over " +
+        $"{ProbeRestockForecast.HorizonDays} days; otherwise, or for an item not sent, the average pace is used and the card says \"Average pace\". " +
+        "The AI's reason is kept only when every number in it is in the item's facts.\n" +
+        $"- Suggested request = predicted sales − on hand − already requested, at most {ProbeRestockForecast.MaxRequest:N0}. An item whose stock covers the predicted sales " +
+        "isn't listed; one whose open requests cover the rest is counted as already covered.\n" +
+        $"- Days left = on hand ÷ (predicted sales ÷ {ProbeRestockForecast.HorizonDays}), rounded down. Priority is High at {ProbeRestockForecast.HighDays} days left or fewer, otherwise Watch.\n" +
+        $"- Order: fewest days left first, then most predicted sales. The first {ProbeRestockForecast.MaxItems} are shown as cards.\n" +
+        "## Forecast accuracy\n" +
+        "No accuracy measure is kept for these forecasts: they are not checked against what later sold, so there is no error rate, confidence percentage or range to give. " +
+        "The only check is the half-to-double range against the average pace, with the average pace used when a forecast fails it. " +
+        "What limits them: only the last 28 days of sales are read; promotions, holidays, events, price changes and stock that ran out (which hides demand) aren't known; " +
+        "the 3-day arrival time is assumed. The anomaly model's accuracy report is about flagged sales, not this forecast. " +
+        "To judge a forecast, compare it with the item's own sales history above, and with what sells after the request.";
+
+    /// <summary>
+    /// The list a follow-up refers to (issue #96), read back from the question it was shown with. Only the same person
+    /// and the same branch (or the same all-branches view) can read it; anything else is unavailable, never another's.
+    /// </summary>
+    public async Task<(ProbeEarlierRestockState State, ProbeEarlierRestock? List)> EarlierRestockAsync(ProbeViewer viewer, ProbeScope scope, long? reference,
+        CancellationToken ct = default)
+    {
+        if (reference is null) return (ProbeEarlierRestockState.None, null);
+        try
+        {
+            var row = await _db.ProbeAdvisorMessages.AsNoTracking()
+                .Where(m => m.Id == reference && m.StaffId == viewer.StaffId && m.LocationId == scope.LocationId && m.Status == ProbeAdvisorStatuses.Answered)
+                .Select(m => new { m.Id, m.CreatedAt, m.Restock })
+                .FirstOrDefaultAsync(ct);
+            var earlier = row is null ? null : ReadEarlier(row.Id, row.CreatedAt, row.Restock, scope.Name);
+            _earlier = earlier;
+            return earlier is null ? (ProbeEarlierRestockState.Unavailable, null) : (ProbeEarlierRestockState.Found, earlier);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return (ProbeEarlierRestockState.Unavailable, null);
+        }
+    }
+
+    /// <summary>A kept list, or null when the row holds none that was shown.</summary>
+    public static ProbeEarlierRestock? ReadEarlier(long id, DateTime createdAt, string? json, string scopeName)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return null;
+            var all = items.Deserialize<List<ProbeRestockItem>>(Json) ?? [];
+            var keys = all.Select(ProbeRestockForecast.Key).ToList();
+            // A row kept before issue #96 has no "shown": its first five were the cards.
+            HashSet<string> shown = root.TryGetProperty("shown", out var s) && s.ValueKind == JsonValueKind.Array
+                ? s.EnumerateArray().Where(k => k.ValueKind == JsonValueKind.String).Select(k => k.GetString()!).ToHashSet()
+                : keys.Take(ProbeRestockForecast.MaxItems).ToHashSet();
+            // Worked out but not shown as cards: there is nothing on screen for a follow-up to refer to.
+            if (root.TryGetProperty("cards", out var cards) && cards.ValueKind == JsonValueKind.False) return null;
+            int Int(string name) => root.TryGetProperty(name, out var v) && v.TryGetInt32(out var n) ? n : 0;
+            var name = root.TryGetProperty("scopeName", out var sn) && sn.ValueKind == JsonValueKind.String ? sn.GetString()! : scopeName;
+            return new ProbeEarlierRestock(id, createdAt, name, all, shown, Int("more"), Int("covered"));
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The earlier list for the snapshot: when it was worked out, the items shown as cards first, each with its inputs.</summary>
+    public static string EarlierLines(ProbeEarlierRestock earlier, bool withBranch, DateTime nowUtc)
+    {
+        var lines = new List<string>
+        {
+            $"## Restock list shown earlier in this chat (worked out {TimeLabel(earlier.WorkedOutAt)} for {earlier.ScopeName}; figures as they were then, not read again)",
+        };
+        if (earlier.WorkedOutAt < ManilaMidnight(nowUtc))
+            lines.Add("It is from an earlier day: say its figures may have changed since, and offer to refresh the list.");
+        var shown = earlier.Items.Where(i => earlier.Shown.Contains(ProbeRestockForecast.Key(i))).ToList();
+        if (shown.Count == 0) lines.Add($"No item needed a request then.{(earlier.Covered > 0 ? $" {earlier.Covered} items were already covered by open requests." : "")}");
+        else
+        {
+            lines.Add("Shown as cards:");
+            lines.AddRange(shown.Select(i => ItemLine(i, withBranch)));
+        }
+        var rest = earlier.Items.Where(i => !earlier.Shown.Contains(ProbeRestockForecast.Key(i))).ToList();
+        var room = Math.Max(0, EarlierMax - shown.Count);
+        if (rest.Count > 0 && room > 0)
+        {
+            lines.Add("Also on the list, not shown as cards:");
+            lines.AddRange(rest.Take(room).Select(i => ItemLine(i, withBranch)));
+        }
+        if (rest.Count > room) lines.Add($"{rest.Count - room} more items were on the list.");
+        if (shown.Count > 0 && earlier.Covered > 0) lines.Add($"{earlier.Covered} items were already covered by open requests.");
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>How a list worked out just now differs from the earlier one, item by item (issue #96).</summary>
+    public static List<string> ChangesFrom(ProbeEarlierRestock earlier, IReadOnlyList<ProbeRestockItem> fresh, bool withBranch)
+    {
+        var before = earlier.Items.ToDictionary(ProbeRestockForecast.Key);
+        var changes = new List<string>();
+        foreach (var item in fresh)
+        {
+            var name = withBranch ? $"{item.Name} at {item.Branch}" : item.Name;
+            if (!before.TryGetValue(ProbeRestockForecast.Key(item), out var was))
+            {
+                changes.Add($"{name}: not on the earlier list.");
+                continue;
+            }
+            var diff = new List<string>();
+            void Compare(string label, int then, int now) { if (then != now) diff.Add($"{label} {then} → {now}"); }
+            Compare("on hand", was.Available, item.Available);
+            Compare("already requested", was.OpenRequested, item.OpenRequested);
+            Compare("predicted", was.Predicted, item.Predicted);
+            Compare("suggested", was.Suggested, item.Suggested);
+            Compare("days left", was.DaysLeft, item.DaysLeft);
+            if (was.Source != item.Source) diff.Add($"source {(was.Source == ProbeRestockForecast.AiSource ? "AI forecast" : "average pace")} → {(item.Source == ProbeRestockForecast.AiSource ? "AI forecast" : "average pace")}");
+            changes.Add(diff.Count == 0 ? $"{name}: same figures as the earlier list." : $"{name}: {string.Join(", ", diff)}.");
+        }
+        return changes;
     }
 
     // ── Snapshot ──
@@ -246,7 +456,8 @@ public sealed class ProbeAdvisorService
     {
         var head = $"## Last {days} days";
         if (run is null) return $"{head}\nNo Probe run yet for this period.";
-        var lines = new List<string> { head, $"Updated {DayLabel(run.CreatedAt)}. {run.Orders} completed sales{(run.EnoughData ? "" : " (too few for the insight rules)")}." };
+        // Its stock figures are as of this time, not now (issue #96): the time keeps them apart from a restock list read later.
+        var lines = new List<string> { head, $"Stored Probe run, worked out {TimeLabel(run.CreatedAt)}; its figures are as of then. {run.Orders} completed sales{(run.EnoughData ? "" : " (too few for the insight rules)")}." };
         if (!string.IsNullOrWhiteSpace(run.Summary)) lines.Add($"AI summary: {run.Summary}");
         var stats = new (string Label, ProbeStat Stat)[]
         {
@@ -273,7 +484,8 @@ public sealed class ProbeAdvisorService
     /// and the anomaly alerts waiting for review. Masked and capped; a part that fails is left out, never invented.
     /// </summary>
     public async Task<string> SnapshotAsync(ProbeViewer viewer, ProbeScope scope, ProbeRestockList? restock, DateTime nowUtc,
-        IReadOnlyList<ProbeChatTurn>? turns = null, CancellationToken ct = default)
+        IReadOnlyList<ProbeChatTurn>? turns = null, CancellationToken ct = default,
+        ProbeEarlierRestockState earlierState = ProbeEarlierRestockState.None, ProbeEarlierRestock? earlier = null)
     {
         var week = await Soft(() => _insights.StoredRunAsync(scope, 7, ct));
         var month = await Soft(() => _insights.StoredRunAsync(scope, 30, ct));
@@ -281,7 +493,13 @@ public sealed class ProbeAdvisorService
         var alerts = await Soft(() => _alerts.FeedAsync(scope, AlertMax, ct));
 
         var now = new StringBuilder("## Right now\n");
-        if (restock is not null) now.AppendLine("Restock list (worked out by code; explain it, never change it):\n" + RestockLines(restock, scope.IsAll));
+        if (restock is not null)
+            now.AppendLine($"Restock list (worked out by code just now, {TimeLabel(nowUtc)}, and shown as cards; explain it, never change it):\n" + RestockLines(restock, scope.IsAll));
+        else if (earlier is not null)
+            now.AppendLine("For questions about the restock list shown earlier, use the section below. To show the list again or refresh it, call restockForecast with showCards true.");
+        else if (earlierState == ProbeEarlierRestockState.Unavailable)
+            now.AppendLine("A restock list was shown earlier in this chat, but it can't be read back now. If the question is about it, say so plainly, " +
+                           "explain the rules below in general terms, and offer to refresh the list; if you call restockForecast, say its figures are worked out now and may differ from the cards above.");
         else now.AppendLine("For what to restock, call restockForecast.");
         // Stored anomaly alerts still marked New. When the feed can't be read, say nothing rather than "none".
         if (alerts is { NewCount: > 0 })
@@ -291,6 +509,8 @@ public sealed class ProbeAdvisorService
 
         // Read fresh for this scope on every question, so a follow-up or a branch switch never reuses an older answer (issue #55).
         var grounded = new List<string>();
+        if (restock is null && earlier is not null) grounded.Add(EarlierLines(earlier, scope.IsAll, nowUtc));
+        grounded.Add(RestockMethod);
         var references = OrderReferences(turns ?? []);
         if (references.Count > 0) grounded.Add(await OrdersSectionAsync(scope, references, nowUtc, ct));
         if (await ModelSectionAsync(scope, ct) is { } model) grounded.Add(model);
@@ -509,8 +729,9 @@ public sealed class ProbeAdvisorService
 
     public static readonly IReadOnlyList<ProbeChatTool> Tools =
     [
-        new("restockForecast", "Items at the branch that need a stock request soon: the AI forecast of the next 10 days' sales checked against the average pace, stock on hand, open requests and the suggested request. Optionally only products whose name contains the text.",
-            new { type = "object", properties = new { productName = new { type = "string", maxLength = 100 } } }),
+        new("restockForecast", "Works out afresh which items at the branch need a stock request soon: the AI forecast of the next 10 days' sales checked against the average pace, stock on hand, open requests and the suggested request. Optionally only products whose name contains the text. " +
+            "When the snapshot has a restock list shown earlier, answer questions about it from there; call this only to show or refresh the list (showCards true) or for an item not on it.",
+            new { type = "object", properties = new { productName = new { type = "string", maxLength = 100 }, showCards = new { type = "boolean", description = "Show the result to the person as cards. Set it when they ask to see or refresh the list." } } }),
         new("productSales", "Units sold in the last 30 days and the 30 before, and stock on hand, for products whose name contains the text.",
             new { type = "object", properties = new { name = new { type = "string", minLength = 2, maxLength = 100 } }, required = new[] { "name" } }),
         new("periodFigures", "Completed sales, orders, refund requests and stock losses for the branch over the last N whole days (1 to 90), with the same length before.",
@@ -557,6 +778,11 @@ public sealed class ProbeAdvisorService
                 case "restockForecast":
                 {
                     var list = await RestockAsync(viewer, scope, nowUtc, ct);
+                    // With a list already in the chat, cards come again only when asked for (issue #96): a question about the
+                    // list gets an answer, not the same cards. Without one, the cards show what the answer is about.
+                    var showCards = args.TryGetProperty("showCards", out var sc) && sc.ValueKind is JsonValueKind.True or JsonValueKind.False
+                        ? sc.GetBoolean()
+                        : _earlier is null;
                     var needle = StringArg(args, "productName", 1, 100)?.ToLowerInvariant();
                     var shown = needle is null ? list : new ProbeRestockList
                     {
@@ -565,18 +791,25 @@ public sealed class ProbeAdvisorService
                         ScopeName = list.ScopeName,
                         Review = list.Review,
                     };
-                    await onRestock(shown);
+                    if (showCards) await onRestock(shown);
                     return ProbeText.Mask(JsonSerializer.Serialize(new
                     {
+                        workedOut = $"just now ({TimeLabel(nowUtc)})",
                         horizonDays = ProbeRestockForecast.HorizonDays,
                         items = shown.Items.Select(i => new
                         {
                             i.Name, branch = scope.IsAll ? i.Branch : null, i.Available, i.OpenRequested, i.Predicted,
                             source = i.Source == ProbeRestockForecast.AiSource ? "AI forecast" : "average pace", i.Reason, i.DaysLeft, i.Suggested, i.Priority,
+                            howWorkedOut = ItemLine(i, scope.IsAll),
                         }),
                         more = shown.More,
                         covered = shown.Covered,
-                        note = "Shown to the person as cards with an Open a Stock Request button. Explain them; never change the numbers.",
+                        changesFromEarlierList = _earlier is null ? null : ChangesFrom(_earlier, shown.Items, scope.IsAll),
+                        note = (showCards
+                                   ? "Shown to the person as cards with an Open a Stock Request button. "
+                                   : "Not shown as cards. ") +
+                               "Answer the person's question first; never change the numbers. " +
+                               (_earlier is null ? "" : "These figures are worked out now, not those of the earlier list: say so, and name any change listed in changesFromEarlierList."),
                         link = "/stock-management",
                     }, Json));
                 }
