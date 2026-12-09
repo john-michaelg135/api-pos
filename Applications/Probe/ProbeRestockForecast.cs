@@ -9,7 +9,8 @@ namespace Applications.Probe;
 
 /// <summary>What code read for one item at one branch: the facts the AI predicts from and the checks it must pass.</summary>
 public sealed record ProbeRestockFact(
-    int LocationId, string Branch, int VariationId, string Name, int[] Daily, int Available, int OpenRequested, decimal Pace)
+    int LocationId, string Branch, int VariationId, string Name, int[] Daily, int Available, int OpenRequested, decimal Pace,
+    int PaceDays = ProbeRestockForecast.PaceDays)
 {
     /// <summary>The plain pace over the forecast horizon: the fallback, and the anchor of the sanity check.</summary>
     public int PaceNext => (int)Math.Ceiling(Pace * ProbeRestockForecast.HorizonDays);
@@ -35,6 +36,12 @@ public sealed class ProbeRestockItem
     public string Source { get; init; } = ProbeRestockForecast.PaceSource;
     /// <summary>The AI's one-line reason, when it passed the number and link check.</summary>
     public string? Reason { get; init; }
+    /// <summary>Why the average pace was used, for an item that isn't an AI forecast (issue #96): see <see cref="ProbeRestockForecast.NotSent"/>.</summary>
+    public string? Fallback { get; init; }
+    /// <summary>Units sold over the 28 days the AI reads (issue #96).</summary>
+    public int SoldLast28Days { get; init; }
+    /// <summary>The days the pace was taken over: the last 14, or all 28 for an item with no sale in the last 14.</summary>
+    public int PaceDays { get; init; } = ProbeRestockForecast.PaceDays;
     public int DaysLeft { get; init; }
     public int Suggested { get; init; }
     /// <summary>high or watch.</summary>
@@ -94,6 +101,12 @@ public sealed class ProbeRestockForecast
 
     public const string AiSource = "ai";
     public const string PaceSource = "pace";
+    /// <summary>Why the average pace stands in: the item wasn't among those sent to the AI…</summary>
+    public const string NotSent = "not-sent";
+    /// <summary>…the AI gave no usable forecast for it (no answer, an unreadable one, or two for one item)…</summary>
+    public const string NoAnswer = "no-answer";
+    /// <summary>…or its forecast fell outside the accepted range.</summary>
+    public const string OutOfRange = "out-of-range";
 
     public const string System =
         "You forecast demand for one branch of a small Philippine food shop. For each numbered item you get its units sold on each of " +
@@ -171,7 +184,8 @@ public sealed class ProbeRestockForecast
             facts.Add(new ProbeRestockFact(
                 s.LocationId, branches.GetValueOrDefault(s.LocationId, $"Branch {s.LocationId}"), s.VariationId,
                 names.GetValueOrDefault(s.VariationId, $"Variation {s.VariationId}"),
-                daily, Math.Max(0, s.Quantity), openBy.GetValueOrDefault((s.LocationId, s.VariationId)), Math.Round(pace, 1)));
+                daily, Math.Max(0, s.Quantity), openBy.GetValueOrDefault((s.LocationId, s.VariationId)), Math.Round(pace, 1),
+                recent > 0 ? PaceDays : HistoryDays));
         }
         return facts;
     }
@@ -241,12 +255,21 @@ public sealed class ProbeRestockForecast
     {
         var answered = forecasts.GroupBy(f => f.N).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => g.Single());
         var ai = new Dictionary<(int, int), (int Units, string? Reason)>();
+        var fallback = new Dictionary<(int, int), string>();
         for (var i = 0; i < candidates.Count; i++)
         {
-            if (!answered.TryGetValue(i + 1, out var forecast)) continue;
             var fact = candidates[i];
+            if (!answered.TryGetValue(i + 1, out var forecast))
+            {
+                fallback[(fact.LocationId, fact.VariationId)] = NoAnswer;
+                continue;
+            }
             var (low, high) = Accepted(fact);
-            if (forecast.Next10Days < low || forecast.Next10Days > high) continue;
+            if (forecast.Next10Days < low || forecast.Next10Days > high)
+            {
+                fallback[(fact.LocationId, fact.VariationId)] = OutOfRange;
+                continue;
+            }
             var reason = CheckedReason(forecast.Reason, FactLine(i + 1, fact, scope.IsAll));
             ai[(fact.LocationId, fact.VariationId)] = (forecast.Next10Days, reason);
         }
@@ -279,6 +302,9 @@ public sealed class ProbeRestockForecast
                 Predicted = predicted,
                 Source = fromAi ? AiSource : PaceSource,
                 Reason = fromAi ? kept.Reason : null,
+                Fallback = fromAi ? null : fallback.GetValueOrDefault((f.LocationId, f.VariationId), NotSent),
+                SoldLast28Days = f.Daily.Sum(),
+                PaceDays = f.PaceDays,
                 DaysLeft = daysLeft,
                 Suggested = suggested,
                 Priority = daysLeft <= HighDays ? "high" : "watch",
@@ -347,12 +373,24 @@ public sealed class ProbeRestockForecast
             new ProbeRestockReview { Model = reply?.Model, SentText = prompt, Answer = reply?.Json });
     }
 
-    internal static string ReviewJson(ProbeRestockList list) => JsonSerializer.Serialize(new
+    /// <summary>
+    /// What is kept on the question's row: the review data, every listed item, and which of them were shown as cards
+    /// (<paramref name="shown"/> false when the list was worked out but not shown). A follow-up reads it back (issue #96).
+    /// </summary>
+    public static string ReviewJson(ProbeRestockList list, bool shown = true) => JsonSerializer.Serialize(new
     {
         model = list.Review.Model,
         sent = list.Review.SentText,
         answer = list.Review.Answer,
         kept = list.Review.Kept,
         items = list.Review.All,
+        cards = shown,
+        shown = shown ? list.Items.Select(Key).ToList() : [],
+        more = shown ? list.More : 0,
+        covered = list.Covered,
+        scopeName = list.ScopeName,
     }, Json);
+
+    /// <summary>An item's key on the list: location:variation.</summary>
+    public static string Key(ProbeRestockItem item) => $"{item.LocationId}:{item.VariationId}";
 }

@@ -82,11 +82,21 @@ reads the branch's stored Probe runs and live figures, and can't change anything
 | Method | Path | |
 |---|---|---|
 | GET | `/api-pos/probe/advisor` | `{ left, cap, configured }`: questions left today. |
-| POST | `/api-pos/probe/advisor` | Header `x-pos-probe-advisor: 1`. Body `{ messages: [{ role, text }], locationId?, intent? }` (`intent: "restock"` for Predictive restocking). Answers as NDJSON. |
+| POST | `/api-pos/probe/advisor` | Header `x-pos-probe-advisor: 1`. Body `{ messages: [{ role, text }], locationId?, intent?, restockRef? }` (`intent: "restock"` for Predictive restocking; `restockRef` from the latest `done` that had one). Answers as NDJSON. |
 
-**Stream events**, one JSON object per line: `restock` (the cards, sent first for Predictive restocking and whenever the
-model calls `restockForecast`), `text` (`delta`), `done` (`left`, `model`), `cutoff` (the model failed partway; the
-question is given back) and `error` (`reason`, `retry`).
+**Stream events**, one JSON object per line: `restock` (the cards, sent first for Predictive restocking, and when the
+model calls `restockForecast` to show or refresh the list), `text` (`delta`), `done` (`left`, `model`, and `restockRef`
+when this answer showed cards), `cutoff` (the model failed partway; the question is given back) and `error` (`reason`, `retry`).
+
+**Restock follow-ups (issue #96).** The cards an answer showed are kept on its question's row (`Restock`: every listed
+item with its inputs, which were shown, when). A follow-up sends that row's id back as `restockRef`; it is read back only
+for the same person and the same branch (or the same all-branches view), and the snapshot gives the model those figures
+as they were then, each with its inputs and arithmetic, plus the rules the list is worked out by and a note that no
+accuracy measure is kept for the forecast (the anomaly model's report is not about it). Anything else (another person's,
+another branch's, a new chat) reads as "can't be read back" and the model says so. With an earlier list in the chat,
+`restockForecast` shows cards only with `showCards: true`; its result is labelled as worked out now, with the changes
+from the earlier list. Stored Probe runs carry the time they were worked out, so their stock isn't mixed with a list's.
+An answer that comes out empty gets a fixed line, so cards never stand in for it.
 
 **Predictive restocking** (`ProbeRestockForecast`). The AI predicts and code checks it:
 
