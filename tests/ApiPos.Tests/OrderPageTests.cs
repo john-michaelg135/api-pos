@@ -1,10 +1,13 @@
 using Api.Contracts.OrderManagement;
+using System.Data.Common;
 using Api.Middlewares;
+using Applications.ProofFiles;
 using Applications.Services;
 using Domains.Entities;
 using Infrastructures.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
@@ -55,10 +58,11 @@ public class OrderPageTests
             db.OrderItems.Add(new OrderItem { OrderId = id, VariationId = 11, Quantity = 2, UnitPrice = 50m, Subtotal = 100m });
             return order;
         }
-        void History(int orderId, string from, string to, string? remarks, int minutes) =>
+        void History(int orderId, string from, string to, string? remarks, int minutes, int? by = null) =>
             db.OrderStatusHistories.Add(new OrderStatusHistory
             {
                 OrderId = orderId, OldStatus = from, NewStatus = to, Remarks = remarks, CreatedAt = T0.AddDays(40).AddMinutes(minutes),
+                ChangedBy = by,
             });
 
         // Pairs share a creation time: 1 & 2 at T0, 3 & 4 at T0+1h, ... The newest pair is 29 & 30.
@@ -74,8 +78,8 @@ public class OrderPageTests
         History(106, "Refund Requested", "Completed", "Refund rejected: no receipt", 1);
         // Refund rejected first, then a later request was approved in part: latest decision is not a rejection.
         Add(107, "Completed", T0.AddDays(6));
-        History(107, "Refund Requested", "Completed", "Refund rejected: wrong item", 1);
-        History(107, "Refund Requested", "Completed", "Partial refund approved", 2);
+        History(107, "Refund Requested", "Completed", "Refund rejected: wrong item", 1, by: 5);
+        History(107, "Refund Requested", "Completed", "Partial refund approved", 2, by: 6);
         db.RefundRequests.Add(new RefundRequest
         {
             OrderId = 107, VariationId = 11, LocationId = 8, QuantityToReturn = 1, Reason = "Damaged", Status = "Approved",
@@ -91,6 +95,29 @@ public class OrderPageTests
         Add(201, "Processing", T0.AddDays(12), location: 9);
         Add(301, "Pending", T0.AddDays(13));
         Add(302, "Processing", T0.AddDays(14), type: "Online", source: "Ecommerce");
+
+        // Issue #101: what a row carries beyond the order itself, all read in one command.
+        db.PosStaffUsers.Add(new PosStaffUser { Id = 5, AuthUserId = "portal-ana", Username = "ana", DisplayName = "Ana Cruz", FirstSeenAt = T0, LastSeenAt = T0 });
+        db.PosStaffUsers.Add(new PosStaffUser { Id = 6, AuthUserId = "portal-jo", Username = "jdoe", DisplayName = " ", FirstSeenAt = T0, LastSeenAt = T0 });
+        var receipt = Guid.NewGuid();
+        db.Payments.Add(new Payment { PaymentId = 1003, OrderId = 103, AmountPaid = 100m, PaymentChannel = "GCash", PaymentStatus = "Success", PaidAt = T0 });
+        db.GcashPaymentEvidence.Add(new GcashPaymentEvidence
+        {
+            OrderId = 103, PaymentId = 1003, Stage = GcashPaymentStages.Full, Amount = 100m, ReferenceNumber = "1234567890123",
+            ReceiptFileId = receipt, ConfirmedAt = T0.AddDays(2), ConfirmedByName = "Ana Cruz",
+        });
+        db.ProofFileTasks.Add(new ProofFileTask { OrderId = 103, Kind = ProofKinds.GcashReceipt, FileId = receipt, Stage = ProofFileTaskStages.Pending });
+        var refundProof = Guid.NewGuid();
+        db.OrderRefundProofs.Add(new OrderRefundProof { OrderId = 105, ProofFileId = refundProof, CreatedAt = T0.AddDays(4) });
+        db.ProofFileTasks.Add(new ProofFileTask { OrderId = 105, Kind = ProofKinds.Refund, FileId = refundProof, Stage = ProofFileTaskStages.Linked });
+        var deliveryProof = Guid.NewGuid();
+        db.OrderDeliveryConfirmations.Add(new OrderDeliveryConfirmation
+        {
+            OrderId = 112, ReceivedBy = "Guard on duty", DeliveredAt = T0.AddDays(11).AddHours(3), ProofFileId = deliveryProof,
+            ConfirmedByName = "Ana Cruz", CreatedAt = T0.AddDays(11).AddHours(3),
+        });
+        db.ProofFileTasks.Add(new ProofFileTask { OrderId = 112, Kind = ProofKinds.Delivery, FileId = deliveryProof, Stage = ProofFileTaskStages.Done });
+        db.CourierBookings.Add(new CourierBooking { OrderId = 101, ProviderOrderId = "LLM-3000101", Status = "ON_GOING", LinkedAt = T0, UpdatedAt = T0 });
         db.SaveChanges();
     }
 
@@ -129,9 +156,9 @@ public class OrderPageTests
             _connection = new NpgsqlConnectionStringBuilder(server) { Database = _name, Pooling = false }.ConnectionString;
         }
 
-        public PosDbContext Context() => new(_connection is null
-            ? new DbContextOptionsBuilder<PosDbContext>().UseInMemoryDatabase(_memory).Options
-            : new DbContextOptionsBuilder<PosDbContext>().UseNpgsql(_connection).Options);
+        public PosDbContext Context(params IInterceptor[] interceptors) => new(_connection is null
+            ? new DbContextOptionsBuilder<PosDbContext>().UseInMemoryDatabase(_memory).AddInterceptors(interceptors).Options
+            : new DbContextOptionsBuilder<PosDbContext>().UseNpgsql(_connection).AddInterceptors(interceptors).Options);
 
         public static async Task<Database> SeededAsync(string? server)
         {
@@ -266,4 +293,76 @@ public class OrderPageTests
         Assert.Equal(2, row.StatusHistory.Count);
         Assert.Equal("Makati Branch", row.LocationName);
     });
+
+    [Theory, MemberData(nameof(Providers))]
+    public Task Rows_carry_their_evidence_flags_names_and_confirmation(bool postgres) => Run(postgres, async db =>
+    {
+        var completed = (await Page(db, Owner, "completed")).Items.ToDictionary(o => o.OrderId);
+
+        // GCash evidence, its receipt still being attached.
+        var gcash = Assert.Single(completed[103].GcashPayments);
+        Assert.Equal("1234567890123", gcash.Reference);
+        Assert.Equal(1003, gcash.PaymentId);
+        Assert.True(gcash.ReceiptPending);
+
+        // Staff named by display name, or by username when that's blank.
+        var history = completed[107].StatusHistory;
+        Assert.Equal(["Ana Cruz", "jdoe"], history.Select(h => h.ChangedByName));
+        Assert.Equal(1, completed[107].Items.Single().RefundedQuantity);
+        Assert.Equal(50m, completed[107].RefundedAmount);
+
+        // A delivery confirmation: the flag, never the photo; its file finished attaching.
+        var delivered = completed[112].DeliveryConfirmation;
+        Assert.NotNull(delivered);
+        Assert.Equal("Guard on duty", delivered.ReceivedBy);
+        Assert.True(delivered.HasProofImage);
+        Assert.False(delivered.ProofPending);
+        Assert.NotNull(completed[112].RefundDeadline);
+        Assert.Null(completed[103].DeliveryConfirmation);
+        Assert.Null(completed[103].CourierTracking);
+
+        // A refund proof still being attached; whole-order refunds from before item refunds count every unit.
+        var refunded = (await Page(db, Owner, "refunds", "refunded")).Items.Single(o => o.OrderId == 105);
+        Assert.True(refunded.HasRefundProof);
+        Assert.True(refunded.RefundProofPending);
+        Assert.Equal(2, refunded.Items.Single().RefundedQuantity);
+        Assert.False(completed[103].HasRefundProof);
+
+        // Courier tracking is read only for rows with a booking.
+        var shipped = (await Page(db, Owner, "active", "shipped")).Items.Single();
+        Assert.Equal("LLM-3000101", shipped.CourierTracking?.BookingId);
+    });
+
+    private sealed class CommandCounter : DbCommandInterceptor
+    {
+        public int Commands;
+
+        public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            Commands++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    // Issue #101: the deployed database costs a round trip of about 140 ms per command, so the page's command count
+    // is its speed. Counts, the page with its details, and everything else on the rows: three.
+    [Fact]
+    public async Task A_page_takes_three_commands()
+    {
+        if (string.IsNullOrWhiteSpace(Server)) return;
+        await using var database = await Database.SeededAsync(Server);
+        var counter = new CommandCounter();
+        await using var db = database.Context(counter);
+
+        var page = await Page(db, Owner, "completed");
+        Assert.Equal(4, page.Items.Count);
+        Assert.Equal(3, counter.Commands);
+
+        // An empty tab stops after the counts.
+        counter.Commands = 0;
+        var empty = await Page(db, Owner, "active", search: "nobody by this name");
+        Assert.Empty(empty.Items);
+        Assert.Equal(1, counter.Commands);
+    }
 }
