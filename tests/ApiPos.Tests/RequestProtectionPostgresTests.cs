@@ -175,10 +175,12 @@ public class RequestProtectionPostgresTests
         private int _restores;
         public int Restores => _restores;
         public Task<Api.Contracts.Inventory.StockResponseDto> ReceiveStockAsync(Api.Contracts.Inventory.StockReceivingDto dto) => throw new NotSupportedException();
-        public Task<List<Api.Contracts.Inventory.StockReceivingResponseDto>> GetStockReceivingHistoryAsync() => throw new NotSupportedException();
+        public Task<List<Api.Contracts.Inventory.StockReceivingResponseDto>> GetStockReceivingHistoryAsync(IReadOnlyCollection<int>? allowedLocationIds = null) => throw new NotSupportedException();
+        public Task<Api.Contracts.Inventory.StockReceivingPageDto> GetStockReceivingPageAsync(Api.Contracts.Inventory.StockReceivingPageQueryDto query, IReadOnlyCollection<int>? allowedLocationIds) => throw new NotSupportedException();
+        public Task<List<Api.Contracts.Inventory.StockResponseDto>> GetStockLevelsAsync(int? locationId, IReadOnlyCollection<int>? allowedLocationIds) => throw new NotSupportedException();
         public Task<List<Api.Contracts.Inventory.StockResponseDto>> GetStockByLocationAsync(int locationId) => throw new NotSupportedException();
         public Task<List<Api.Contracts.Inventory.StockResponseDto>> GetAllStockAsync() => throw new NotSupportedException();
-        public Task<List<Api.Contracts.Inventory.StockMovementResponseDto>> GetStockMovementsAsync(int? locationId, DateTime? from, DateTime? to) => throw new NotSupportedException();
+        public Task<List<Api.Contracts.Inventory.StockMovementResponseDto>> GetStockMovementsAsync(int? locationId, DateTime? from, DateTime? to, int? variationId = null) => throw new NotSupportedException();
         public Task<List<Api.Contracts.Inventory.LowStockAlertDto>> GetLowStockAlertsAsync() => throw new NotSupportedException();
         public Task DeductStockAsync(int variationId, int locationId, int quantity, int? orderId = null, string movementType = "Sale", string? reference = null, string? notes = null) => Task.CompletedTask;
         public Task RestoreStockAsync(int variationId, int locationId, int quantity, int? orderId = null, string movementType = "Refund", string? reference = null)

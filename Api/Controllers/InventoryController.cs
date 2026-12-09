@@ -49,11 +49,32 @@ public class InventoryController : ControllerBase
     [ProducesResponseType(typeof(List<StockReceivingResponseDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetStockReceivingHistory()
     {
-        var history = await _inventoryService.GetStockReceivingHistoryAsync();
+        // Issue #82: the branch scope is applied in SQL, not after every receipt is read.
+        return Ok(await _inventoryService.GetStockReceivingHistoryAsync(AllowedLocationIds()));
+    }
+
+    // GET api-pos/inventory/stock-receiving/page?locationId=&search=&page=&pageSize= — issue #82: the Stock History Log.
+    [HttpGet("stock-receiving/page")]
+    [ProducesResponseType(typeof(StockReceivingPageDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> GetStockReceivingPage([FromQuery] StockReceivingPageQueryDto query)
+    {
+        if (query.Page < 1) return BadRequest("page must be 1 or more.");
+        if (query.PageSize < 1 || query.PageSize > StockReceivingPageDto.MaxPageSize)
+            return BadRequest($"pageSize must be from 1 to {StockReceivingPageDto.MaxPageSize}.");
+        if (query.Search?.Length > 100) return BadRequest("search must not exceed 100 characters.");
+        if (query.LocationId.HasValue
+            && PosRoleAuthorization.RequireLocationAccess(HttpContext, query.LocationId) is { } denied)
+            return denied;
+
+        return Ok(await _inventoryService.GetStockReceivingPageAsync(query, AllowedLocationIds()));
+    }
+
+    /// <summary>The branches the caller may read, or null for administrators (and unauthenticated internal calls).</summary>
+    private IReadOnlyCollection<int>? AllowedLocationIds()
+    {
         var user = HttpContext.GetCurrentUser();
-        if (user != null && !PosRoleAuthorization.IsAdministrator(user))
-            history = history.Where(item => user.LocationIds.Contains(item.LocationId)).ToList();
-        return Ok(history);
+        return user != null && !PosRoleAuthorization.IsAdministrator(user) ? user.LocationIds : null;
     }
 
     // ── POS-012: View stock per location ──
@@ -107,16 +128,16 @@ public class InventoryController : ControllerBase
 
     // ── POS-012 (extended): View all stock across all locations ──
 
-    // GET api-pos/inventory/stock/all
+    // GET api-pos/inventory/stock/all?locationId=
     [HttpGet("stock/all")]
     [ProducesResponseType(typeof(List<StockResponseDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetAllStock()
+    public async Task<IActionResult> GetAllStock([FromQuery] int? locationId)
     {
-        var stock = await _inventoryService.GetAllStockAsync();
-        var user = HttpContext.GetCurrentUser();
-        if (user != null && !PosRoleAuthorization.IsAdministrator(user))
-            stock = stock.Where(item => user.LocationIds.Contains(item.LocationId)).ToList();
-        return Ok(stock);
+        // Issue #82: one branch when locationId is given, else every branch the caller may see; both in SQL.
+        if (locationId.HasValue
+            && PosRoleAuthorization.RequireLocationAccess(HttpContext, locationId) is { } denied)
+            return denied;
+        return Ok(await _inventoryService.GetStockLevelsAsync(locationId, AllowedLocationIds()));
     }
 
     [HttpGet("stock/movements")]
@@ -124,7 +145,8 @@ public class InventoryController : ControllerBase
     public async Task<IActionResult> GetStockMovements(
         [FromQuery] int? locationId,
         [FromQuery] DateTime? from,
-        [FromQuery] DateTime? to)
+        [FromQuery] DateTime? to,
+        [FromQuery] int? variationId)
     {
         var user = HttpContext.GetCurrentUser();
         if (user != null && !PosRoleAuthorization.IsAdministrator(user) && !locationId.HasValue)
@@ -133,7 +155,7 @@ public class InventoryController : ControllerBase
             && PosRoleAuthorization.RequireLocationAccess(HttpContext, locationId) is { } denied)
             return denied;
 
-        var movements = await _inventoryService.GetStockMovementsAsync(locationId, from, to);
+        var movements = await _inventoryService.GetStockMovementsAsync(locationId, from, to, variationId);
         return Ok(movements);
     }
 
