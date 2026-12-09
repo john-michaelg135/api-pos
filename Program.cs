@@ -349,7 +349,7 @@ builder.Services.AddCors(options =>
               .AllowAnyHeader()
               .AllowAnyMethod()
               // How the branch sync to SCMS/HRMS went after a branch save (LocationController).
-              .WithExposedHeaders("X-Scms-Sync", "X-Hrms-Sync")
+              .WithExposedHeaders("X-Scms-Sync", "X-Hrms-Sync", "X-Hrms-Outcome")
               .AllowCredentials());
 });
 

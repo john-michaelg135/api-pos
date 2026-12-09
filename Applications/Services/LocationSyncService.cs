@@ -13,7 +13,7 @@ namespace Applications.Services;
 /// included with isActive = false, after each branch change and from the Sync branches button.</item>
 /// <item><b>HRMS</b> gets only stores and bazaars (it manages the main kitchen and offices itself),
 /// and only when one is added, renamed, retyped, closed or reopened, plus a "resync" from the button.
-/// See HRMS-BRANCH-SYNC.md.</item>
+/// It is also told when a staff member is reassigned to a store or bazaar. See HRMS-BRANCH-SYNC.md.</item>
 /// </list>
 /// Neither call throws, so a branch save never fails because another system is down.
 /// </summary>
@@ -75,6 +75,41 @@ public class LocationSyncService
         await Task.WhenAll(scmsTask, hrmsTask);
 
         return new LocationSyncReport { Scms = scmsTask.Result, Hrms = hrmsTask.Result };
+    }
+
+    /// <summary>
+    /// Tells HRMS a staff member was reassigned (HRMS-BRANCH-SYNC.md, section 5). A null move means the
+    /// assignment is nothing HRMS uses (same branch, or the Commissary): "skipped". Never throws.
+    /// </summary>
+    public async Task<HrmsSyncResult> NotifyHrmsStaffAsync(HrmsStaffReassignedRequest? move, CancellationToken cancellationToken = default)
+    {
+        if (move is null)
+            return new HrmsSyncResult { Status = HrmsSyncResult.Skipped, Message = "Nothing HRMS uses changed." };
+        if (!_hrms.IsConfigured)
+            return new HrmsSyncResult { Status = HrmsSyncResult.Off, Message = "HRMS sync is not configured." };
+
+        var (failure, outcome) = await _hrms.NotifyStaffReassignedAsync(move, cancellationToken);
+        if (failure is not null)
+        {
+            _logger.LogWarning("Staff reassignment to branch {BranchId} not sent to HRMS: {Reason}", move.BranchId, failure);
+            return new HrmsSyncResult { Status = HrmsSyncResult.Failed, Message = failure };
+        }
+
+        return new HrmsSyncResult
+        {
+            Status = HrmsSyncResult.Ok,
+            Outcome = outcome,
+            Message = outcome switch
+            {
+                HrmsStaffOutcome.Moved => "HRMS moved the employee to this branch.",
+                HrmsStaffOutcome.Unchanged => "HRMS already had the employee at this branch.",
+                HrmsStaffOutcome.NotLinked => "HRMS has no employee linked to this POS account.",
+                HrmsStaffOutcome.UnknownWorkplace => "HRMS doesn't have this branch yet. Use Sync branches, then assign again.",
+                HrmsStaffOutcome.ClosedWorkplace => "This branch is closed in HRMS.",
+                HrmsStaffOutcome.NotWorking => "The linked employee has left, so HRMS kept their record as it was.",
+                _ => "Sent to HRMS.",
+            },
+        };
     }
 
     private Task<List<ScmsLocationItem>> LoadScmsListAsync(CancellationToken cancellationToken) =>

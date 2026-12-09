@@ -2,10 +2,11 @@
 
 POS is the source of truth for **stores and bazaars**. HRMS manages every other workplace itself (main kitchen, offices), so the **Commissary is never sent to HRMS**. SCMS still gets every location, Commissary included, as before.
 
-There are two parts:
+There are three parts:
 
 1. **Read:** HRMS reads the full list from POS. It does this when HR opens the Workplaces screen, and nothing runs on a timer.
 2. **Change call:** POS calls HRMS when a store or bazaar is **added, renamed, retyped, closed or reopened**, and when an owner clicks **Sync branches**.
+3. **Staff reassignment:** POS calls HRMS when a staff member is assigned to a different store or bazaar, and HRMS moves the linked Employee there (section 5).
 
 POS never deletes a branch; closing one sets `isActive: false`. `branchId` never changes, but `branchName` can.
 
@@ -93,7 +94,38 @@ If `HRMS_API_BASE_URL` or `HRMS_API_KEY` is unset, POS sends nothing and reports
   - `HrmsIntegrationController.GetBranches`
   - Tests: `tests/ApiPos.Tests/HrmsBranchSyncTests.cs`
 
-## 5. Joint test checklist
+## 5. Staff reassignment: `POST {HRMS_API_BASE_URL}/api/pos/staff/reassigned`
+
+When an admin assigns a staff member to a different branch under **Locations → Staff**, POS tells HRMS straight after the save. It uses the same key and headers as the change call.
+
+```json
+{
+  "sentAt": "2026-12-09T06:30:00Z",
+  "portalUserId": "8b1f…",
+  "branchId": 5,
+  "previousBranchId": 2,
+  "assignedAt": "2026-12-09T06:30:00Z"
+}
+```
+
+- `portalUserId` is the Enterprise Portal user id, the same id HRMS links to an Employee under POS account links.
+- `previousBranchId` is null for a first assignment.
+- POS sends the call only when the new branch is a **Store or Bazaar** and is not the one the person already had. An assignment to the Commissary is not sent, because HRMS keeps kitchen staff on its own site. Removing an assignment is not sent either, because being unassigned in POS doesn't mean the person stopped working there.
+- HRMS changes the linked Employee's workplace and Branch and writes an employment-history entry by "POS", dated the Manila day of `assignedAt`. It answers `200` with what it did:
+
+| `outcome` | Meaning |
+|---|---|
+| `moved` | The Employee's workplace was changed. |
+| `unchanged` | HRMS already had them there. |
+| `not-linked` | No Employee is linked to this POS account in HRMS. HR links it under Performance → POS account links. |
+| `unknown-workplace` | HRMS doesn't have the branch yet. Click **Sync branches**, then assign again. |
+| `closed-workplace` | The branch is closed in HRMS. |
+| `not-working` | The linked Employee has left (resigned, terminated or AWOL). HRMS doesn't change their record. |
+
+- POS sets `X-Hrms-Sync` on the assignment response (`ok`, `failed`, `off` or `skipped`), plus `X-Hrms-Outcome` when HRMS answered. A failure never undoes the assignment. POS doesn't retry. HRMS's **Sales at a different branch** item in Needs attention catches a missed move once the person sells at the new branch.
+- Code: `HrmsStaffMove.cs` (what counts as a move), `LocationSyncService.NotifyHrmsStaffAsync`, `HrmsApiClient.NotifyStaffReassignedAsync`, `LocationController.AssignUserLocation`.
+
+## 6. Joint test checklist
 
 - [ ] `GET .../hrms/branches` with no key or a wrong key gets 401. With the right key it gets 200, the Commissary is absent, and closed branches show `isActive: false`.
 - [ ] Add a store in POS. `X-Hrms-Sync` is `ok`, and the store appears in HRMS.
@@ -101,4 +133,6 @@ If `HRMS_API_BASE_URL` or `HRMS_API_KEY` is unset, POS sends nothing and reports
 - [ ] Close it. HRMS shows it as Closed, and its employees appear in Needs attention.
 - [ ] Reopen it. It is back in the HRMS dropdowns.
 - [ ] Toggle "Allow multiple employees". `X-Hrms-Sync` is `skipped`, and HRMS receives nothing.
+- [ ] Assign a cashier who is linked in HRMS to another store. `X-Hrms-Sync` is `ok` and `X-Hrms-Outcome` is `moved`. HRMS shows the new Branch, with an employment-history entry by POS.
+- [ ] Assign the same cashier to the same store again. `X-Hrms-Sync` is `skipped`.
 - [ ] Put a wrong key in HRMS. The POS save still succeeds, and the admin sees "HRMS sync failed". After fixing the key, **Sync branches** succeeds.
