@@ -14,6 +14,8 @@ public static class StaffAlertKinds
     public const string LowStock = "pos.low-stock";
     public const string StockRequestApproved = "pos.stock-request-approved";
     public const string StockRequestRejected = "pos.stock-request-rejected";
+    /// <summary>Lalamove reports a linked shipment delivered: a manager confirms delivery in POS.</summary>
+    public const string CourierDelivered = "pos.courier-delivered";
 
     /// <summary>Content-free refresh notice on the shared POS staff channel.</summary>
     public const string StaffChanged = "pos.staff.changed";
@@ -24,7 +26,7 @@ public static class StaffAlertKinds
 
     /// <summary>A decision on someone's own request: it goes to that requester alone.</summary>
     public static bool IsDecision(string kind) => IsOrderDecision(kind) || IsStockRequestDecision(kind);
-    public static bool IsOrder(string kind) => IsRequest(kind) || IsOrderDecision(kind);
+    public static bool IsOrder(string kind) => IsRequest(kind) || IsOrderDecision(kind) || kind is CourierDelivered;
 
     public static string ModuleFor(string kind) => IsOrder(kind)
         ? StaffAlertAccess.OrderManagementModule
@@ -67,6 +69,9 @@ public sealed class StaffAlertIntent
         $"low-stock:{locationId}:{variationId}:{episode}";
 
     public static string TransferKey(string transferId) => $"transfer-arrived:{transferId}";
+
+    /// <summary>One alert per order and Lalamove booking: a rebooked delivery may alert again.</summary>
+    public static string CourierDeliveredKey(int orderId, string providerOrderId) => $"courier-delivered:{orderId}:{providerOrderId}";
 
     /// <summary>IMS decides a stock request once (approve or reject), so the request is the occurrence.</summary>
     public static string StockRequestDecisionKey(string requestId) => $"stock-request-decided:{requestId}";

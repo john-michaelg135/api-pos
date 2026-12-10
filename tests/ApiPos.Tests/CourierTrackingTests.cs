@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using Applications.CourierTracking;
+using Applications.StaffAlerts;
 using Domains.Entities;
 using Infrastructures.Externals;
 using Microsoft.EntityFrameworkCore;
@@ -80,6 +81,61 @@ public class CourierTrackingTests
         new(eventId, LalamoveWebhook.StatusChanged, bookingId, status, null, at);
 
     private static readonly DateTime T0 = new(2026, 12, 4, 2, 0, 0, DateTimeKind.Utc);
+
+    // ── Delivered by courier: staff alert ──
+
+    [Fact]
+    public async Task Courier_delivery_alerts_the_branch_once_to_confirm_delivery()
+    {
+        using var w = new World();
+        w.Lalamove.Set("1000", LalamoveStatuses.PickedUp);
+        var service = w.Service();
+        await service.LinkAsync(700, "1000");
+        Assert.Empty(w.Pos.Db.StaffAlerts);
+
+        Assert.Equal(CourierTrackingService.WebhookResult.Applied,
+            await service.HandleWebhookAsync(Status("evt-done", "1000", LalamoveStatuses.Completed, T0)));
+        // A redelivery, a second event and linking the same booking again add nothing.
+        await service.HandleWebhookAsync(Status("evt-done", "1000", LalamoveStatuses.Completed, T0));
+        await service.HandleWebhookAsync(Status("evt-done-2", "1000", LalamoveStatuses.Completed, T0.AddMinutes(1)));
+        w.Lalamove.Set("1000", LalamoveStatuses.Completed);
+        await service.LinkAsync(700, "1000");
+
+        var alert = Assert.Single(w.Pos.Db.StaffAlerts);
+        Assert.Equal(StaffAlertKinds.CourierDelivered, alert.Kind);
+        Assert.Equal(StaffAlertAccess.OrderManagementModule, alert.Module);
+        Assert.Equal(StaffAlertAudiences.Branch, alert.Audience);
+        Assert.Equal(8, alert.LocationId);
+        Assert.Equal(700, alert.OrderId);
+        Assert.Equal("/order-management?orderId=700&action=confirm-delivery", alert.LinkPath);
+        Assert.Contains("awaiting delivery confirmation", alert.Body);
+        Assert.Contains("ORD-20261201-0001", alert.Body);
+        Assert.Equal("Shipped", (await w.Pos.Db.Orders.AsNoTracking().SingleAsync(o => o.OrderId == 700)).OrderStatus);
+    }
+
+    [Fact]
+    public async Task Linking_a_booking_that_is_already_delivered_alerts_too()
+    {
+        using var w = new World();
+        w.Lalamove.Set("1000", LalamoveStatuses.Completed);
+        await w.Service().LinkAsync(700, "1000");
+        Assert.Equal(StaffAlertKinds.CourierDelivered, Assert.Single(w.Pos.Db.StaffAlerts).Kind);
+    }
+
+    [Fact]
+    public async Task No_alert_once_the_order_is_already_completed_in_POS()
+    {
+        using var w = new World();
+        w.Lalamove.Set("1000", LalamoveStatuses.PickedUp);
+        var service = w.Service();
+        await service.LinkAsync(700, "1000");
+        var order = await w.Pos.Db.Orders.SingleAsync(o => o.OrderId == 700);
+        order.OrderStatus = "Completed";
+        await w.Pos.Db.SaveChangesAsync();
+
+        await service.HandleWebhookAsync(Status("evt-done", "1000", LalamoveStatuses.Completed, T0));
+        Assert.Empty(w.Pos.Db.StaffAlerts);
+    }
 
     // ── Flag ──
 
@@ -225,7 +281,22 @@ public class CourierTrackingTests
         Assert.Equal(LalamoveWebhookCheck.Valid, check);
         Assert.Equal("3463513590991397204", ev!.ProviderOrderId);
         Assert.Equal(LalamoveStatuses.PickedUp, ev.Status);
-        Assert.Equal(new DateTime(2026, 4, 1, 15, 10, 0, DateTimeKind.Utc), ev.OccurredAt);
+        // Lalamove's "15:10Z" is Philippine time; the signed timestamp is 07:10:36Z.
+        Assert.Equal(new DateTime(2026, 4, 1, 7, 10, 0, DateTimeKind.Utc), ev.OccurredAt);
+    }
+
+    [Fact]
+    public void Event_time_is_read_as_utc_never_after_the_signed_send_time()
+    {
+        var sent = new DateTime(2026, 12, 10, 5, 4, 30, DateTimeKind.Utc);
+        // True UTC (or slightly ahead from clock drift) is kept.
+        Assert.Equal(sent.AddSeconds(-30), LalamoveWebhook.ProviderEventTime(sent.AddSeconds(-30), sent));
+        Assert.Equal(sent.AddMinutes(1), LalamoveWebhook.ProviderEventTime(sent.AddMinutes(1), sent));
+        // Philippine time marked "Z" (the sandbox's 9:04 PM for a 1:04 PM event) is moved back 8 hours.
+        Assert.Equal(sent.AddSeconds(-30), LalamoveWebhook.ProviderEventTime(sent.AddHours(8).AddSeconds(-30), sent));
+        // Missing or impossible: the send time.
+        Assert.Equal(sent, LalamoveWebhook.ProviderEventTime(null, sent));
+        Assert.Equal(sent, LalamoveWebhook.ProviderEventTime(sent.AddDays(2), sent));
     }
 
     [Fact]

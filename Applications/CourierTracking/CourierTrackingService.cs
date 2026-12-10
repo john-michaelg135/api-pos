@@ -1,6 +1,7 @@
 using Api.Contracts.OrderManagement;
 using Api.Middlewares;
 using Applications.Interfaces;
+using Applications.StaffAlerts;
 using Domains.Entities;
 using Infrastructures.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -264,6 +265,7 @@ public sealed class CourierTrackingService
     {
         try
         {
+            await RaiseCourierDeliveredAlertsAsync(cancellationToken);
             await _db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505" } clash)
@@ -280,6 +282,40 @@ public sealed class CourierTrackingService
         {
             _db.ChangeTracker.Clear();
             throw new CourierTrackingException(409, "The courier status changed while you were linking. Reopen the order and try again.");
+        }
+    }
+
+    /// <summary>
+    /// A booking about to be saved as delivered (COMPLETED) while its institutional order is still
+    /// Shipped raises one staff alert, in the same commit: the courier's word doesn't complete the
+    /// order, so a manager is told to confirm delivery. A repeat (same order and booking) is skipped.
+    /// </summary>
+    private async Task RaiseCourierDeliveredAlertsAsync(CancellationToken cancellationToken)
+    {
+        var delivered = _db.ChangeTracker.Entries<CourierBooking>()
+            .Where(e => e.Entity.Status == LalamoveStatuses.Completed && (e.State == EntityState.Added ||
+                (e.State == EntityState.Modified && (e.Property(b => b.Status).OriginalValue != LalamoveStatuses.Completed ||
+                    e.Property(b => b.ProviderOrderId).IsModified))))
+            .Select(e => e.Entity)
+            .ToList();
+        if (delivered.Count == 0) return;
+
+        var orderIds = delivered.Select(b => b.OrderId).Distinct().ToList();
+        var orders = await _db.Orders.AsNoTracking()
+            .Where(o => orderIds.Contains(o.OrderId) && o.OrderType == "Institutional" && o.OrderStatus == "Shipped")
+            .Select(o => new { o.OrderId, o.OrderNumber, o.LocationId })
+            .ToDictionaryAsync(o => o.OrderId, cancellationToken);
+        foreach (var booking in delivered)
+        {
+            if (!orders.TryGetValue(booking.OrderId, out var order)) continue;
+            _db.RaiseStaffAlert(new StaffAlertIntent
+            {
+                Kind = StaffAlertKinds.CourierDelivered,
+                OccurrenceKey = StaffAlertIntent.CourierDeliveredKey(order.OrderId, booking.ProviderOrderId),
+                LocationId = order.LocationId,
+                OrderId = order.OrderId,
+                OrderNumber = order.OrderNumber,
+            });
         }
     }
 
@@ -374,6 +410,7 @@ public sealed class CourierTrackingService
         if (record.Applied) booking.UpdatedAt = now;
         // Bumped even when nothing applied: two events that read this booking must not both decide on it.
         booking.Version++;
+        await RaiseCourierDeliveredAlertsAsync(cancellationToken);
         await _db.SaveChangesAsync(cancellationToken);
         return record.Applied ? WebhookResult.Applied : WebhookResult.NotApplied;
     }
@@ -498,6 +535,7 @@ public sealed class CourierTrackingService
         booking.Version++;
         try
         {
+            await RaiseCourierDeliveredAlertsAsync(cancellationToken);
             await _db.SaveChangesAsync(cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
