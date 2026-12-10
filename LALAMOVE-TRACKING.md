@@ -15,6 +15,16 @@ Staff who book the rider in the Lalamove app record the delivery with **I booked
 - **Manual link or linked booking.** A shipment with a share link and no `CourierBooking` row is a manual booking. The order's **Courier · Lalamove** section says that no live status is available and gives the reason for the current mode. It shows provider status only when an order ID is linked (see below). It never guesses a status from the link.
 - **Live status is optional.** With the integration `enabled`, **Link Lalamove booking** asks for the Lalamove order ID, not the share link. POS doesn't derive an ID from the link, read the link's page or book again. If someone pastes the link into the ID field, the form explains which value to enter. If the provider returns an error, the saved link and **Confirm Delivery** are not affected.
 
+- **Linking at shipment.** When the integration is `enabled`, **Confirm Shipment** also has an optional **Lalamove order ID** field. POS ships the order first and then links the ID. If linking fails, the order stays shipped and staff link the booking from the order later.
+
+### Delivered by courier: staff alert
+
+When a linked booking becomes `COMPLETED` (by webhook, lookup or linking) and its institutional order is still **Shipped**, api-pos raises one `pos.courier-delivered` alert. The alert is saved in the same commit as the status. Managers who cover the branch see it in Order Management: *"Delivered by courier: confirm delivery"*. Its link, `/order-management?orderId={id}&action=confirm-delivery`, opens the order with **Confirm Delivery** already showing. The alert never completes the order. A repeat for the same order and booking is skipped, and a rebooked delivery can raise its own alert.
+
+### Event times
+
+Lalamove writes `updatedAt` in Philippine time but marks it `Z`. Lalamove's own sample pairs `timestamp` 1775027436 (07:10:36Z) with `updatedAt` "15:10.00Z", and sandbox events showed in POS 8 hours late. If `updatedAt` is later than the signed send time, it is read as UTC+8. If it still doesn't fit, the send time is used.
+
 ### Reported link failure: what was checked (2026-12-10)
 
 The report didn't say which screen or error was involved, so the code paths were checked with sanitized inputs and automated tests that use mocks. No live link or credentials were used.

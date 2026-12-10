@@ -99,7 +99,7 @@ public static class LalamoveWebhook
             var sentAt = long.TryParse(timestamp, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
                 ? DateTimeOffset.FromUnixTimeSeconds(Math.Min(seconds, 253402300799)).UtcDateTime
                 : (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
-            var occurredAt = ParseProviderTime(Text(data, "updatedAt")) ?? sentAt;
+            var occurredAt = ProviderEventTime(ParseProviderTime(Text(data, "updatedAt")), sentAt);
 
             return (LalamoveWebhookCheck.Valid,
                 new LalamoveWebhookEvent(eventId, eventType, orderId ?? string.Empty, status, string.IsNullOrEmpty(previous) ? null : previous, occurredAt),
@@ -124,6 +124,27 @@ public static class LalamoveWebhook
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, CompactWriter)) element.WriteTo(writer);
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    /// <summary>Clock drift allowed between updatedAt and the signed send time.</summary>
+    private static readonly TimeSpan UpdatedAtSlack = TimeSpan.FromMinutes(2);
+
+    /// <summary>The PH market's offset. Lalamove writes updatedAt in market time but marks it "Z".</summary>
+    private static readonly TimeSpan MarketOffset = TimeSpan.FromHours(8);
+
+    /// <summary>
+    /// When the event happened, in UTC. Lalamove's updatedAt is Philippine time labelled "Z": its own
+    /// sample pairs timestamp 1775027436 (07:10:36Z) with updatedAt "15:10.00Z", and sandbox events
+    /// showed 8 hours ahead in POS. An updatedAt that is ahead of the signed send time is read as
+    /// market time; if it still doesn't fit, the send time is used. An event can't happen after it was sent.
+    /// </summary>
+    public static DateTime ProviderEventTime(DateTime? updatedAt, DateTime sentAt)
+    {
+        var latest = sentAt.Add(UpdatedAtSlack);
+        if (updatedAt is not { } u) return sentAt;
+        if (u <= latest) return u;
+        var shifted = u - MarketOffset;
+        return shifted <= latest ? shifted : sentAt;
     }
 
     // Lalamove's samples write "2026-04-01T15:10.00Z" (hh:mm.ss); accept that and ISO 8601.

@@ -42,6 +42,10 @@ public static class StaffAlertText
                 "Void request rejected",
                 $"Your void request for order {order} was rejected.",
                 orderLink),
+            StaffAlertKinds.CourierDelivered => new(
+                "Delivered by courier: confirm delivery",
+                $"Lalamove reports order {order}{at} delivered. It's awaiting delivery confirmation: record who received it and the proof to complete it.",
+                $"{orderLink}&action=confirm-delivery"),
             StaffAlertKinds.TransferArrived => new(
                 "Delivery ready to receive",
                 string.IsNullOrWhiteSpace(intent.TransferSourceName)
