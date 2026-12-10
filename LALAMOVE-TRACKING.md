@@ -6,6 +6,28 @@ With `LALAMOVE_INTEGRATION=true` and sandbox or production credentials set, staf
 
 **Keep the demo deployment on `false`** until the booking check below passes and the enabled workflow has passed end to end in sandbox.
 
+## Self-booked deliveries (issue #106)
+
+Staff who book the rider in the Lalamove app record the delivery with **I booked it myself** in **Confirm Shipment**. They paste the booking's share link and confirm. This works in every mode (`manual`, `unavailable`, `enabled`). It needs no terminal command, no API order ID and no Lalamove credentials, and it never creates a booking. `lalamove-sandbox-booking.mjs` is only a developer fixture for making sandbox test bookings.
+
+- **Link rules (web-pos and api-pos).** The link must be an absolute `https://` URL with a full host name. It must not contain spaces, line breaks, a username or a password, and it can be at most 500 characters. The link is stored as pasted, with its path and query unchanged, in `Orders.ShipmentCourierReference`. These rules check the form only. They don't prove that the booking exists or that the link opens.
+- **Older links.** Links saved before these rules, including `http://` ones, are not migrated. They still show, open and carry over to **Confirm delivery**.
+- **Manual link or linked booking.** A shipment with a share link and no `CourierBooking` row is a manual booking. The order's **Courier · Lalamove** section says that no live status is available and gives the reason for the current mode. It shows provider status only when an order ID is linked (see below). It never guesses a status from the link.
+- **Live status is optional.** With the integration `enabled`, **Link Lalamove booking** asks for the Lalamove order ID, not the share link. POS doesn't derive an ID from the link, read the link's page or book again. If someone pastes the link into the ID field, the form explains which value to enter. If the provider returns an error, the saved link and **Confirm Delivery** are not affected.
+
+### Reported link failure: what was checked (2026-12-10)
+
+The report didn't say which screen or error was involved, so the code paths were checked with sanitized inputs and automated tests that use mocks. No live link or credentials were used.
+
+| Where | Before #106 | Now |
+| --- | --- | --- |
+| Confirm Shipment field | Accepted `http(s)` links. The server also required `Uri.IsWellFormedUriString`, which can reject share links that contain characters it considers unescaped, even when the browser had accepted them. The error was the same for every case. | HTTPS only, the same rules in the browser and on the server, and a specific message for each problem. The extra well-formedness check was removed, so a link the browser accepts isn't rejected by the server. |
+| Link Lalamove booking (order-ID field) | A pasted share link was refused with a short message. | The form says this is the share link, that it's already saved at shipment, and where to find the order ID. |
+| Order view after shipping or delivery, `manual` mode | With no booking linked, the Lalamove section was hidden, so nothing showed that the share link had been recorded. | The **Courier · Lalamove** section shows the saved link and explains why there is no live status. It stays after a reload. |
+| Opening the link | `target="_blank" rel="noopener noreferrer"`, `href` exactly as saved. | Unchanged. |
+
+**Still missing:** the original link's form (sandbox or production, app share or web), the screen, and the exact error. Also unverified: whether a sandbox share link opens outside the Lalamove sandbox. Re-test with a link from the reporter's own booking, and record the outcome here without the link itself.
+
 ## Settings
 
 | Variable | Default | Notes |

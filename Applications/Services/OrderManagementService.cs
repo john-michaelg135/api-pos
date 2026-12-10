@@ -1028,14 +1028,11 @@ public class OrderManagementService : IOrderManagementService
         string historyRemark;
         if (isShip)
         {
-            var reference = dto.ShipmentCourierReference?.Trim();
-            if (reference?.Length > 500)
-                throw new InvalidOperationException("Courier reference must not exceed 500 characters.");
-            if (!Uri.TryCreate(reference, UriKind.Absolute, out var link) ||
-                (link.Scheme != Uri.UriSchemeHttps && link.Scheme != Uri.UriSchemeHttp) ||
-                string.IsNullOrEmpty(link.Host) || reference!.Any(char.IsWhiteSpace) ||
-                !Uri.IsWellFormedUriString(reference, UriKind.Absolute))
-                throw new InvalidOperationException("Enter the full courier tracking link before confirming shipment.");
+            // Issue #106: a self-booked delivery is recorded by its share link alone. No Lalamove call,
+            // no booking is created, and live tracking stays a separate, optional order-ID link.
+            var (reference, linkError) = Applications.CourierTracking.CourierShareLink.Validate(dto.ShipmentCourierReference);
+            if (linkError is not null)
+                throw new InvalidOperationException(linkError);
             order.ShipmentCourierReference = reference;
             historyRemark = "Shipped with courier";
         }

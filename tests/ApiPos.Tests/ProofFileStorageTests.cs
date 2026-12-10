@@ -547,8 +547,9 @@ public class ProofFileStorageTests
     {
         using var w = new World(orderStatus: "Paid");
         w.Pos.SignIn(Manager);
-        const string link = "https://example.com/tracking/4821";
-        foreach (var invalid in new[] { "", "booking-4821", "ftp://example.com/4821" })
+        const string link = "https://example.com/tracking/4821?lang=en_PH&sign=a%2Fb";
+        foreach (var invalid in new[] { "", "booking-4821", "ftp://example.com/4821", "http://example.com/4821",
+                     "https://example.com/48 21", "https://user:pw@example.com/4821", "https://example.com/" + new string('a', 500) })
             await Assert.ThrowsAsync<InvalidOperationException>(() => w.Orders.UpdateOrderStatusAsync(4821,
                 new UpdateOrderStatusDto { Status = "Shipped", ShipmentCourierReference = invalid }));
         var shipped = await w.Orders.UpdateOrderStatusAsync(4821, new UpdateOrderStatusDto
@@ -562,6 +563,26 @@ public class ProofFileStorageTests
             ReceivedBy = "Front desk", DeliveredAt = DateTime.UtcNow, CourierReference = "replacement",
         });
         Assert.Equal(link, delivered!.DeliveryConfirmation!.CourierReference);
+    }
+
+    [Fact]
+    public async Task A_legacy_http_link_saved_before_the_https_rule_still_confirms_delivery()
+    {
+        using var w = new World(orderStatus: "Shipped");
+        w.Pos.SignIn(Manager);
+        const string legacy = "http://example.com/tracking/4821";
+        (await w.Pos.Db.Orders.SingleAsync(o => o.OrderId == 4821)).ShipmentCourierReference = legacy;
+        await w.Pos.Db.SaveChangesAsync();
+        w.Pos.Db.ChangeTracker.Clear();
+
+        var delivered = await w.Orders.ConfirmInstitutionalDeliveryAsync(4821, new ConfirmInstitutionalDeliveryDto
+        {
+            ReceivedBy = "Front desk", DeliveredAt = DateTime.UtcNow,
+        });
+
+        Assert.Equal("Completed", delivered!.OrderStatus);
+        Assert.Equal(legacy, delivered.ShipmentCourierReference);
+        Assert.Equal(legacy, delivered.DeliveryConfirmation!.CourierReference);
     }
 
     [Fact]
