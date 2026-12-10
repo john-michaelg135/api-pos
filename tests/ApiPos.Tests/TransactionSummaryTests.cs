@@ -87,7 +87,7 @@ public class TransactionSummaryTests : IDisposable
 
         var summary = await Issue(1);
 
-        Assert.Equal("SALES INVOICE", summary.DocumentTitle);
+        Assert.Equal("TRANSACTION SUMMARY", summary.DocumentTitle);
         Assert.Equal("ORD-0001", summary.TransactionReference);
         Assert.Contains(TransactionSummaryDto.NotInvoiceNotice, summary.Notices);
         Assert.Contains(TransactionSummaryDto.ReferenceOnlyNotice, summary.Notices);
