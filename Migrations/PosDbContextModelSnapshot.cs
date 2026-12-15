@@ -327,6 +327,40 @@ namespace api_pos.Migrations
                     b.ToTable("Locations");
                 });
 
+            modelBuilder.Entity("Domains.Entities.ManageAccessGrant", b =>
+                {
+                    b.Property<string>("PortalUserId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("GrantedById")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("GrantedByName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("StaffName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("Subtabs")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("PortalUserId");
+
+                    b.ToTable("ManageAccessGrants");
+                });
+
             modelBuilder.Entity("Domains.Entities.OperationRecord", b =>
                 {
                     b.Property<long>("Id")
@@ -788,6 +822,57 @@ namespace api_pos.Migrations
                     b.HasIndex("PaidAt");
 
                     b.ToTable("Payments");
+                });
+
+            modelBuilder.Entity("Domains.Entities.PosSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ChangedById")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ChangedByName")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<int?>("InstitutionalMinWeightKg")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("LowStockThreshold")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ReportDays")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(127);
+
+                    b.Property<DateOnly?>("ReportScheduleEvaluatedThrough")
+                        .HasColumnType("date");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PosSettings", t =>
+                        {
+                            t.HasCheckConstraint("CK_PosSettings_InstitutionalMin", "\"InstitutionalMinWeightKg\" IS NULL OR (\"InstitutionalMinWeightKg\" >= 1 AND \"InstitutionalMinWeightKg\" <= 10000)");
+
+                            t.HasCheckConstraint("CK_PosSettings_LowStock", "\"LowStockThreshold\" IS NULL OR (\"LowStockThreshold\" >= 0 AND \"LowStockThreshold\" <= 100000)");
+
+                            t.HasCheckConstraint("CK_PosSettings_ReportDays", "\"ReportDays\" >= 0 AND \"ReportDays\" <= 127");
+
+                            t.HasCheckConstraint("CK_PosSettings_Singleton", "\"Id\" = 1");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = 1,
+                            ReportDays = 127
+                        });
                 });
 
             modelBuilder.Entity("Domains.Entities.PosStaffUser", b =>
@@ -1672,6 +1757,44 @@ namespace api_pos.Migrations
                     b.HasIndex("Status", "ApprovedAt");
 
                     b.ToTable("RefundRequests");
+                });
+
+            modelBuilder.Entity("Domains.Entities.ReportScheduleChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ActorId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("ActorName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("ActorRole")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<DateTime>("ChangedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("NewDays")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PreviousDays")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChangedAt");
+
+                    b.ToTable("ReportScheduleChanges");
                 });
 
             modelBuilder.Entity("Domains.Entities.SalesReportSubmission", b =>

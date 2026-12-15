@@ -237,6 +237,45 @@ public partial class PosDbContext : DbContext
             entity.HasData(new SeniorPwdDiscountSetting { Id = 1, DiscountKind = "percent", DiscountHundredths = 500, LimitInCentavos = 12500, LimitPer = "week" });
         });
 
+        // ── Manage → Settings (web-pos#164): one settings row, the report-days history, Managers' grants ──
+        modelBuilder.Entity<PosSetting>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).ValueGeneratedNever();
+            entity.Property(e => e.ReportDays).IsRequired().HasDefaultValue(ReportWeekdays.All);
+            entity.Property(e => e.ChangedById).HasMaxLength(100);
+            entity.Property(e => e.ChangedByName).HasMaxLength(150);
+            entity.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_PosSettings_Singleton", "\"Id\" = 1");
+                t.HasCheckConstraint("CK_PosSettings_InstitutionalMin", "\"InstitutionalMinWeightKg\" IS NULL OR (\"InstitutionalMinWeightKg\" >= 1 AND \"InstitutionalMinWeightKg\" <= 10000)");
+                t.HasCheckConstraint("CK_PosSettings_LowStock", "\"LowStockThreshold\" IS NULL OR (\"LowStockThreshold\" >= 0 AND \"LowStockThreshold\" <= 100000)");
+                t.HasCheckConstraint("CK_PosSettings_ReportDays", "\"ReportDays\" >= 0 AND \"ReportDays\" <= 127");
+            });
+            // Nothing saved yet: the environment's minimum and threshold, and every day, as before.
+            entity.HasData(new PosSetting { Id = 1, ReportDays = ReportWeekdays.All });
+        });
+
+        modelBuilder.Entity<ReportScheduleChange>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).UseIdentityByDefaultColumn();
+            entity.Property(e => e.ActorId).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.ActorName).IsRequired().HasMaxLength(150);
+            entity.Property(e => e.ActorRole).HasMaxLength(50);
+            entity.HasIndex(e => e.ChangedAt);
+        });
+
+        modelBuilder.Entity<ManageAccessGrant>(entity =>
+        {
+            entity.HasKey(e => e.PortalUserId);
+            entity.Property(e => e.PortalUserId).HasMaxLength(100);
+            entity.Property(e => e.StaffName).IsRequired().HasMaxLength(150);
+            entity.Property(e => e.Subtabs).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.GrantedById).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.GrantedByName).IsRequired().HasMaxLength(150);
+        });
+
         // ── Stock (current quantity per variation per location) ──
         modelBuilder.Entity<Stock>(entity =>
         {
@@ -755,6 +794,9 @@ public partial class PosDbContext : DbContext
     public DbSet<CourierBookingReference> CourierBookingReferences { get; set; }
     public DbSet<CourierBookingEvent> CourierBookingEvents { get; set; }
     public DbSet<TransactionSummarySnapshot> TransactionSummarySnapshots { get; set; }
+    public DbSet<PosSetting> PosSettings { get; set; }
+    public DbSet<ReportScheduleChange> ReportScheduleChanges { get; set; }
+    public DbSet<ManageAccessGrant> ManageAccessGrants { get; set; }
 }
 
 /// <summary>The constraint that keeps one row per summary version of an order.</summary>

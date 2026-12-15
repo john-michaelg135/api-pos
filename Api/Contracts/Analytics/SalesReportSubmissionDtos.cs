@@ -115,7 +115,11 @@ public class ScheduledSalesSummaryStatusDto
     public string TimeZone { get; set; } = "Asia/Manila";
     public string Scope { get; set; } = "All Locations";
 
-    /// <summary>The next cutoff, as UTC.</summary>
-    public DateTime NextRunAt { get; set; }
+    /// <summary>The next cutoff on a selected weekday (web-pos#164), as UTC; null when no day is selected.</summary>
+    public DateTime? NextRunAt { get; set; }
+
+    /// <summary>The Manila weekdays it is submitted on, Monday first.</summary>
+    public List<string> Days { get; set; } = [];
+
     public List<ScheduledSalesSummaryDto> Runs { get; set; } = [];
 }

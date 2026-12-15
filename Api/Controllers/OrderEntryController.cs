@@ -25,6 +25,12 @@ public class OrderEntryController : ControllerBase
     // ── POS-005 / EC-004: Product grid with optional stock availability ──
 
     // GET api-pos/order-entry/product-grid?locationId=X&includeUnpriced=true
+    // GET api-pos/order-entry/institutional-minimum: the minimum the server checks institutional orders against
+    // (web-pos#164: set on Manage → Settings → Orders), so the cart shows the same boundary.
+    [HttpGet("institutional-minimum")]
+    public IActionResult InstitutionalMinimum() =>
+        Ok(new { minimumKg = Applications.Services.InstitutionalMinimumWeight.Kg, unit = "kg" });
+
     [HttpGet("product-grid")]
     [ProducesResponseType(typeof(List<ProductGridItemDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetProductGrid([FromQuery] int? locationId = null, [FromQuery] bool includeUnpriced = false)

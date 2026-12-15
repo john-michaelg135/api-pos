@@ -130,6 +130,16 @@ public class ScheduledSalesSummaryTests
             Assert.Empty(Mailer.Calls);
         }
 
+        /// <summary>Saves the Manage → Settings → Reports days (web-pos#164), as a General Manager would.</summary>
+        public void SelectDays(params DayOfWeek[] days)
+        {
+            using var db = NewContext();
+            var row = db.PosSettings.FirstOrDefault(s => s.Id == 1);
+            if (row is null) db.PosSettings.Add(row = new PosSetting());
+            row.ReportDays = ReportWeekdays.From(days);
+            db.SaveChanges();
+        }
+
         public List<SalesReportSubmission> Rows() =>
             NewContext().SalesReportSubmissions.AsNoTracking().OrderBy(s => s.CreatedAt).ToList();
 
@@ -547,5 +557,87 @@ public class ScheduledSalesSummaryTests
         Assert.Equal(2, rows.Count);
         Assert.Single(rows, r => r.Source == SalesReportSubmissionSource.Scheduled);
         Assert.Single(rows, r => r.Source == SalesReportSubmissionSource.Manual && r.SignerPortalUserId == "portal-gm" && r.ScheduledFor is null);
+    }
+
+    // ── web-pos#164: the days saved on Manage → Settings → Reports (Dec 7, 2026 is a Monday) ──
+
+    [Fact]
+    public async Task Only_selected_weekdays_are_submitted_and_a_day_switched_on_later_is_not_caught_up()
+    {
+        using var rig = new Rig();
+        rig.SelectDays(DayOfWeek.Monday, DayOfWeek.Wednesday);
+        await rig.EnableOnDec7MorningAsync();
+
+        rig.Clock.UtcNow = Manila(Dec7, 22);
+        await rig.Worker().RunDueAsync();
+        Assert.Equal(["SR-20261207-AUTO"], rig.Mailer.Calls.Select(c => c.Reference));
+
+        // Tuesday is not selected: its cutoff passes with nothing recorded or sent.
+        rig.Clock.UtcNow = Manila(Dec7.AddDays(1), 22, 5);
+        await rig.Worker().RunDueAsync();
+        Assert.Single(rig.Mailer.Calls);
+        Assert.DoesNotContain(rig.Rows(), r => r.ScheduledFor == Dec7.AddDays(1));
+
+        // Turning Tuesday on afterwards never sends the Tuesday already skipped.
+        rig.SelectDays(DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday);
+        rig.Clock.UtcNow = Manila(Dec7.AddDays(2), 22);
+        await rig.Worker().RunDueAsync();
+        Assert.Equal(["SR-20261207-AUTO", "SR-20261209-AUTO"], rig.Mailer.Calls.Select(c => c.Reference));
+        Assert.DoesNotContain(rig.Rows(), r => r.ScheduledFor == Dec7.AddDays(1));
+
+        // The 10 PM time is unchanged: 9:59 PM on a selected Tuesday sends nothing yet.
+        rig.Clock.UtcNow = Manila(Dec7.AddDays(8), 21, 59);
+        await rig.Worker().RunDueAsync();
+        Assert.Equal(3, rig.Mailer.Calls.Count); // Monday Dec 14 is due; Tuesday Dec 15 is not yet
+        Assert.Contains("SR-20261214-AUTO", rig.Mailer.Calls.Select(c => c.Reference));
+        Assert.DoesNotContain("SR-20261215-AUTO", rig.Mailer.Calls.Select(c => c.Reference));
+    }
+
+    [Fact]
+    public async Task An_upcoming_date_whose_weekday_is_switched_off_before_10_pm_is_not_sent()
+    {
+        using var rig = new Rig();
+        await rig.EnableOnDec7MorningAsync();
+        Assert.Equal(Dec7, Assert.Single(rig.Rows()).ScheduledFor);
+
+        rig.SelectDays(DayOfWeek.Wednesday);
+        rig.Clock.UtcNow = Manila(Dec7, 21);
+        await rig.Worker().RunDueAsync();
+        Assert.Empty(rig.Rows());
+
+        rig.Clock.UtcNow = Manila(Dec7, 22);
+        await rig.Worker().RunDueAsync();
+        Assert.Empty(rig.Mailer.Calls);
+
+        var status = await rig.Worker().StatusAsync();
+        Assert.Equal(Manila(Dec7.AddDays(2), 22), status.NextRunAt);
+        Assert.Equal(["Wednesday"], status.Days);
+    }
+
+    [Fact]
+    public async Task No_selected_day_turns_automatic_submission_off_but_a_date_already_due_still_finishes()
+    {
+        using var rig = new Rig();
+        await rig.EnableOnDec7MorningAsync();
+
+        // Monday's run is recorded at 10 PM and fails; switching every day off afterwards doesn't abandon it.
+        rig.Clock.UtcNow = Manila(Dec7, 22);
+        rig.Mailer.Next.Enqueue(_ => Task.FromResult(SendResult.Fail(SendErrors.RateLimited, "Daily limit reached.")));
+        await rig.Worker().RunDueAsync();
+        rig.SelectDays();
+
+        rig.Clock.UtcNow = Manila(Dec7, 22, 15);
+        await rig.Worker().RunDueAsync();
+        Assert.Equal(SalesReportSubmissionStatus.Sent, Assert.Single(rig.Rows()).Status);
+
+        rig.Clock.UtcNow = Manila(Dec7.AddDays(3), 23);
+        await rig.Worker().RunDueAsync();
+        Assert.Equal(2, rig.Mailer.Calls.Count);
+        Assert.Single(rig.Rows());
+
+        var status = await rig.Worker().StatusAsync();
+        Assert.Null(status.NextRunAt);
+        Assert.Empty(status.Days);
+        Assert.Contains("No days are selected", status.Message);
     }
 }

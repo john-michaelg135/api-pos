@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Api.Contracts.Analytics;
 using Applications.Interfaces;
+using Applications.Manage;
 using Applications.Services;
 using Domains.Entities;
 using Infrastructures.Persistence;
@@ -51,6 +52,15 @@ public static class SalesSummarySchedule
 
     /// <summary>The next cutoff strictly after now: the first run after the schedule is enabled.</summary>
     public static DateOnly NextRun(DateTime utcNow) => LatestDue(utcNow).AddDays(1);
+
+    /// <summary>The next cutoff strictly after now on one of the selected weekdays (web-pos#164), or null when none is selected.</summary>
+    public static DateOnly? NextRunOn(DateTime utcNow, int days)
+    {
+        var date = NextRun(utcNow);
+        for (var i = 0; i < 7; i++, date = date.AddDays(1))
+            if (ReportWeekdays.Includes(days, date)) return date;
+        return null;
+    }
 
     /// <summary>The report's inclusive end, as the Sales Report filter takes it: the last microsecond before the cutoff.</summary>
     public static DateTime InclusiveEnd(DateOnly date) => Cutoff(date).AddTicks(-TimeSpan.TicksPerMicrosecond);
@@ -189,37 +199,53 @@ public sealed class ScheduledSalesSummaryService
             .ToListAsync(cancellationToken);
         foreach (var row in rows) await ExpireStaleSendAsync(row, Now);
 
+        var days = await ManageSettingsService.ReportDaysAsync(_db, cancellationToken);
+        var next = SalesSummarySchedule.NextRunOn(Now, days);
         return new ScheduledSalesSummaryStatusDto
         {
             Enabled = Enabled,
-            Message = Enabled ? null
-                : !_options.ScheduleEnabled ? "The daily 10 PM Sales Summary is turned off on the server."
-                : "The daily 10 PM Sales Summary is waiting for the email setup (owner address and mailer) on the server.",
+            Message = !Enabled
+                ? !_options.ScheduleEnabled ? "The daily 10 PM Sales Summary is turned off on the server."
+                : "The daily 10 PM Sales Summary is waiting for the email setup (owner address and mailer) on the server."
+                : next is null ? "No days are selected in Manage → Settings → Reports, so nothing is submitted automatically."
+                : null,
             Recipient = _options.HasRecipient ? _options.OwnerEmail : null,
             CutoffTime = "10:00 PM",
             TimeZone = "Asia/Manila",
             Scope = ScopeLabel,
-            NextRunAt = SalesSummarySchedule.Cutoff(SalesSummarySchedule.NextRun(Now)),
+            Days = [.. ReportWeekdays.ToDays(days).Select(d => d.ToString())],
+            NextRunAt = next is { } date ? SalesSummarySchedule.Cutoff(date) : null,
             Runs = rows.Select(ToDto).ToList(),
         };
     }
 
     // ── Rows ──
 
+    /// <summary>
+    /// Records the dates that are due on a selected weekday (web-pos#164). Each Manila date is decided once, at
+    /// its cutoff, with the days saved then: a day turned off before 10 PM is skipped for good, turning it back on
+    /// later doesn't catch it up, and a date already recorded keeps going (and retrying) whatever changes after.
+    /// </summary>
     private async Task EnsureRowsAsync(DateTime now, DateOnly latestDue, CancellationToken cancellationToken)
     {
+        var days = await ManageSettingsService.ReportDaysAsync(_db, cancellationToken);
+        await DropDeselectedFutureRowsAsync(latestDue, days, cancellationToken);
+
         var latest = await _db.SalesReportSubmissions
             .Where(s => s.Source == SalesReportSubmissionSource.Scheduled)
             .MaxAsync(s => s.ScheduledFor, cancellationToken);
+        var decidedThrough = await _db.PosSettings.AsNoTracking()
+            .Where(s => s.Id == 1).Select(s => s.ReportScheduleEvaluatedThrough).FirstOrDefaultAsync(cancellationToken);
 
-        if (latest is null)
+        if (latest is null && decidedThrough is null)
         {
-            // First pass after enablement: start with the next cutoff, never a date already past.
-            await InsertAsync(SalesSummarySchedule.NextRun(now), now, cancellationToken);
+            // First pass after enablement: start with the next selected cutoff, never a date already past.
+            if (SalesSummarySchedule.NextRunOn(now, days) is { } next) await InsertAsync(next, now, cancellationToken);
+            await MarkDecidedAsync(latestDue, cancellationToken);
             return;
         }
 
-        var first = latest.Value.AddDays(1);
+        var first = new[] { latest, decidedThrough }.Max()!.Value.AddDays(1);
         var oldest = latestDue.AddDays(1 - SalesSummarySchedule.CatchUpDays);
         if (first < oldest)
         {
@@ -228,7 +254,54 @@ public sealed class ScheduledSalesSummaryService
             first = oldest;
         }
         for (var date = first; date <= latestDue; date = date.AddDays(1))
-            await InsertAsync(date, now, cancellationToken);
+            if (ReportWeekdays.Includes(days, date)) await InsertAsync(date, now, cancellationToken);
+        await MarkDecidedAsync(latestDue, cancellationToken);
+    }
+
+    /// <summary>A date not yet due that was recorded ahead (the first run) but whose weekday is now off: never attempted, so drop it.</summary>
+    private async Task DropDeselectedFutureRowsAsync(DateOnly latestDue, int days, CancellationToken cancellationToken)
+    {
+        var ahead = await _db.SalesReportSubmissions
+            .Where(s => s.Source == SalesReportSubmissionSource.Scheduled && s.ScheduledFor > latestDue &&
+                        s.Status == SalesReportSubmissionStatus.Pending && s.Attempts == 0 && s.GeneratedAt == null)
+            .ToListAsync(cancellationToken);
+        var off = ahead.Where(s => !ReportWeekdays.Includes(days, s.ScheduledFor!.Value)).ToList();
+        if (off.Count == 0) return;
+
+        _db.SalesReportSubmissions.RemoveRange(off);
+        try
+        {
+            await _db.SaveChangesAsync(CancellationToken.None);
+            _logger.LogInformation("Scheduled Sales Summary: {Count} upcoming date(s) dropped; their weekday is no longer selected.", off.Count);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another worker dropped or claimed it first.
+            foreach (var row in off) _db.Entry(row).State = EntityState.Detached;
+        }
+    }
+
+    /// <summary>Remembers the latest date decided, so a weekday switched on afterwards never sends a past date.</summary>
+    private async Task MarkDecidedAsync(DateOnly latestDue, CancellationToken cancellationToken)
+    {
+        var settings = await _db.PosSettings.FirstOrDefaultAsync(s => s.Id == 1, cancellationToken);
+        if (settings is null)
+        {
+            settings = new PosSetting();
+            _db.PosSettings.Add(settings);
+        }
+        if (settings.ReportScheduleEvaluatedThrough is { } through && through >= latestDue) return;
+
+        settings.ReportScheduleEvaluatedThrough = latestDue;
+        try
+        {
+            await _db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (DbUpdateException)
+        {
+            // Another worker wrote it (or created the row) first; the next pass reads theirs.
+            _db.Entry(settings).State = EntityState.Detached;
+        }
     }
 
     private async Task InsertAsync(DateOnly date, DateTime now, CancellationToken cancellationToken)
