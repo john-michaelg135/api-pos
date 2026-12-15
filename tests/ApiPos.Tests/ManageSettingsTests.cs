@@ -229,4 +229,30 @@ public sealed class ManageSettingsTests : IDisposable
         Assert.Equal("10% off, up to ₱200 per week", result.Saved!.Summary);
         Assert.Equal(1000, _pos.Db.SeniorPwdDiscountSettings.Single().DiscountHundredths);
     }
+
+    // ── Load speed ──
+
+    private sealed class CountingDirectory(IPortalUserDirectory inner) : IPortalUserDirectory
+    {
+        public int Lists { get; private set; }
+        public Task<IReadOnlyList<PortalPosUser>> ListEligiblePosUsersAsync(CancellationToken ct) { Lists++; return inner.ListEligiblePosUsersAsync(ct); }
+        public Task<PortalPosUser?> FindEligiblePosUserAsync(string userId, CancellationToken ct) => inner.FindEligiblePosUserAsync(userId, ct);
+    }
+
+    [Fact]
+    public async Task The_access_list_reuses_the_portal_directory_for_a_minute_but_always_shows_fresh_grants()
+    {
+        var directory = new CountingDirectory(_directory);
+        var cache = new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions());
+        ManageSettingsService Gm2()
+        {
+            _pos.SignIn(Gm);
+            return new ManageSettingsService(_pos.Db, _pos.Accessor, _pos.Audit, directory, new FixedClock(Dec15), cache);
+        }
+
+        Assert.Empty((await Gm2().ListGrantsAsync()).Managers[0].Subtabs);
+        await Gm2().SaveGrantAsync("portal-mara", new SaveManagerGrantDto { Subtabs = ["orders"] });
+        Assert.Equal(["orders"], (await Gm2().ListGrantsAsync()).Managers[0].Subtabs);
+        Assert.Equal(1, directory.Lists);
+    }
 }
