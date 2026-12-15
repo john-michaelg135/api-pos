@@ -17,9 +17,8 @@ namespace Applications.Services;
 
 public class OrderEntryService : IOrderEntryService
 {
-    private static readonly int MinimumInstitutionalWeightKg =
-        int.TryParse(Environment.GetEnvironmentVariable("NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG")?.Trim(),
-            NumberStyles.None, CultureInfo.InvariantCulture, out var kg) && kg > 0 ? kg : 20;
+    // web-pos#164: the minimum saved on Manage → Settings → Orders, else the environment's.
+    private static int MinimumInstitutionalWeightKg => InstitutionalMinimumWeight.Kg;
 
     private readonly PosDbContext _db;
     private readonly IInventoryService _inventoryService;

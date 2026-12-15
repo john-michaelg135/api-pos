@@ -7,8 +7,9 @@ using Microsoft.AspNetCore.Mvc;
 namespace Api.Controllers;
 
 /// <summary>
-/// Issue #17: the Senior/PWD discount rule on Product Management → Pricing Configuration.
-/// Anyone signed in to POS can read it (checkout shows it); only a manager can change it.
+/// Issue #17: the Senior/PWD discount rule. Anyone signed in to POS can read it (checkout shows it). Since web-pos#164
+/// it is changed on Manage → Settings → Pricing; a save here follows the same rule (the General Manager or a Manager
+/// granted Pricing), checked in SeniorPwdDiscountService.
 /// </summary>
 [ApiController]
 [Route("api-pos/pricing/senior-pwd-discount")]
@@ -40,7 +41,8 @@ public class SeniorPwdDiscountController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> Save([FromBody] SaveSeniorPwdDiscountDto dto)
     {
-        if (PosRoleAuthorization.RequireManager(HttpContext) is { } denied) return denied;
+        if (HttpContext.GetCurrentUser() is null)
+            return Unauthorized(new { message = "A valid POS session is required." });
         var result = await _service.SaveAsync(dto ?? new SaveSeniorPwdDiscountDto());
         return result.Saved is { } saved
             ? Ok(saved)

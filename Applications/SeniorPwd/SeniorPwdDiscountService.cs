@@ -68,13 +68,17 @@ public class SeniorPwdDiscountService
         ChangedAt = s.ChangedAt,
     };
 
-    /// <summary>Manager only, checked here and not only on the page. Saved at once and audited with the old and new rule.</summary>
+    /// <summary>The General Manager or a Manager granted Pricing (web-pos#164), checked here and not only on the page. Saved at once and audited with the old and new rule.</summary>
     public async Task<SeniorPwdRuleSaveResult> SaveAsync(SaveSeniorPwdDiscountDto input)
     {
         var user = _http.HttpContext?.GetCurrentUser();
         if (user is null) return SeniorPwdRuleSaveResult.Fail("A valid POS session is required.", StatusCodes.Status401Unauthorized);
-        if (!PosRoleAuthorization.IsManager(user))
-            return SeniorPwdRuleSaveResult.Fail("Only a Manager can change the Senior/PWD discount.", StatusCodes.Status403Forbidden);
+        // web-pos#164: changed only on Manage → Settings → Pricing, by the General Manager or a Manager they granted
+        // Pricing. Every route that saves the rule comes through here, so the old Product Management address follows too.
+        if (!await MayChangeRuleAsync(user))
+            return SeniorPwdRuleSaveResult.Fail(
+                "Only the General Manager, or a Manager they allow on Settings → Pricing, can change the Senior/PWD discount.",
+                StatusCodes.Status403Forbidden);
 
         var parsed = SeniorPwdDiscountRule.Parse(input.Kind, input.Amount, input.Limit, input.Per);
         if (!parsed.IsOk) return SeniorPwdRuleSaveResult.Fail(parsed.Reason!);
@@ -123,6 +127,15 @@ public class SeniorPwdDiscountService
         });
 
         return SeniorPwdRuleSaveResult.Ok(ToDto(row));
+    }
+
+    private async Task<bool> MayChangeRuleAsync(CurrentUserContext user)
+    {
+        if (user.Role == Manage.ManageSubtabs.GeneralManagerRole) return true;
+        if (!Manage.ManageSubtabs.IsManager(user.Role) || string.IsNullOrWhiteSpace(user.PortalUserId)) return false;
+        var granted = await _db.ManageAccessGrants.AsNoTracking()
+            .Where(g => g.PortalUserId == user.PortalUserId).Select(g => g.Subtabs).FirstOrDefaultAsync();
+        return Manage.ManageSubtabs.Parse(granted).Contains(Manage.ManageSubtabs.Pricing);
     }
 
     private SeniorPwdDiscountSetting AddRow()

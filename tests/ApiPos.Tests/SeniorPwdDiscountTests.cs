@@ -44,6 +44,8 @@ public class SeniorPwdDiscountTests
             AddItem(13, 350m);
             H.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Cashier.PortalUserId!, LocationId = 8, IsPrimary = true });
             H.Db.PosUserLocations.Add(new PosUserLocation { AuthUserId = Manager.PortalUserId!, LocationId = 8, IsPrimary = true });
+            // web-pos#164: the General Manager granted this Manager Settings → Pricing.
+            H.Db.ManageAccessGrants.Add(new ManageAccessGrant { PortalUserId = Manager.PortalUserId!, StaffName = "Ana Reyes", Subtabs = "pricing", GrantedById = "portal-gm", GrantedByName = "Gina Mendoza", UpdatedAt = DateTime.UtcNow });
             H.Db.SaveChanges();
             Rules = new SeniorPwdDiscountService(H.Db, H.Accessor, H.Audit);
             Orders = new OrderEntryService(H.Db, new NoopInventory(), H.Accessor, new NoXendit(), H.Audit, new FakeStaffIdentity(H.Accessor), Rules);
@@ -158,6 +160,14 @@ public class SeniorPwdDiscountTests
         var controller = new SeniorPwdDiscountController(pos.Rules) { ControllerContext = new() { HttpContext = pos.H.Accessor.HttpContext! } };
         var direct = Assert.IsType<ObjectResult>(await controller.Save(Form("percent", "50", "1000", "week")));
         Assert.Equal(StatusCodes.Status403Forbidden, direct.StatusCode);
+
+        // web-pos#164: a Manager without the Pricing grant, and the Owner, are refused too.
+        pos.H.SignIn(PosHarness.Staff("portal-other-manager", "Leo Santos", "Manager", 8));
+        Assert.Equal(StatusCodes.Status403Forbidden, (await pos.Rules.SaveAsync(Form("percent", "50", "1000", "week"))).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            Assert.IsType<ObjectResult>(await controller.Save(Form("percent", "50", "1000", "week"))).StatusCode);
+        pos.H.SignIn(PosHarness.Staff("portal-ceo", "Olivia Tan", "CEO"));
+        Assert.Equal(StatusCodes.Status403Forbidden, (await pos.Rules.SaveAsync(Form("percent", "50", "1000", "week"))).Status);
 
         pos.H.SignIn(Manager);
         var invalid = await pos.Rules.SaveAsync(Form("pesos", "500", "125", "week"));

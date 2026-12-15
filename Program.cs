@@ -29,7 +29,7 @@ if (File.Exists(envPath))
 var builder = WebApplication.CreateBuilder(args);
 
 // Share the local demo settings with the sibling Next.js checkout.
-string[] sharedWebKeys = ["NEXT_PUBLIC_INSTITUTIONAL_MIN_WEIGHT_KG", Applications.Services.LowStockThreshold.EnvironmentKey];
+string[] sharedWebKeys = [Applications.Services.InstitutionalMinimumWeight.EnvironmentKey, Applications.Services.LowStockThreshold.EnvironmentKey];
 var missingWebKeys = sharedWebKeys.Where(key => Environment.GetEnvironmentVariable(key) is null).ToArray();
 if (builder.Environment.IsDevelopment() && missingWebKeys.Length > 0)
 {
@@ -66,6 +66,12 @@ builder.Services.AddSignalR(); // US-POS-025
 builder.Services.AddScoped<IProductCatalogService, ProductCatalogService>();
 builder.Services.AddScoped<IOrderEntryService, OrderEntryService>();
 builder.Services.AddScoped<Applications.SeniorPwd.SeniorPwdDiscountService>(); // Senior/PWD rule and pricing (issue #17)
+builder.Services.AddScoped<Applications.Manage.ManageSettingsService>(sp => new( // Manage → Settings (web-pos#164)
+    sp.GetRequiredService<Infrastructures.Persistence.PosDbContext>(),
+    sp.GetRequiredService<IHttpContextAccessor>(),
+    sp.GetRequiredService<Applications.Interfaces.IAuditLogService>(),
+    sp.GetRequiredService<Applications.Interfaces.IPortalUserDirectory>()));
+builder.Services.AddHostedService<Applications.Manage.PosSettingsRefresher>(); // saved minimum weight and low-stock level
 builder.Services.AddScoped<ILocationService, LocationService>();
 builder.Services.AddScoped<IPortalUserDirectory, PortalUserDirectory>();
 builder.Services.AddHttpClient("EnterprisePortal", client =>

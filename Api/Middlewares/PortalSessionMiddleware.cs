@@ -29,6 +29,15 @@ public sealed class PortalSessionMiddleware
         "Super Admin",
         "CEO",
     };
+    // Manage → Settings (web-pos#164) belongs to no Module either: the General Manager, and Managers the General
+    // Manager granted, by Role. ManageSettingsController checks each subtab against the caller's grant.
+    private const string ManagePath = "/api-pos/manage";
+    private static readonly HashSet<string> ManageRoles = new(StringComparer.Ordinal)
+    {
+        "Manager",
+        "POS Manager",
+        "General Manager",
+    };
     private const string DashboardModule = "Dashboard";
     private const string LocationManagementModule = "Location Management";
     private const string SalesProcessingModule = "Sales Processing";
@@ -170,8 +179,9 @@ public sealed class PortalSessionMiddleware
         var isNotificationsRequest = context.Request.Path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase);
         var isStartingCashRequest = context.Request.Path.StartsWithSegments(StartingCashPath, StringComparison.OrdinalIgnoreCase);
         var isProbeRequest = context.Request.Path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase);
+        var isManageRequest = context.Request.Path.StartsWithSegments(ManagePath, StringComparison.OrdinalIgnoreCase);
         // Modules tried in turn; a Module the Portal refuses is skipped and the next one tried.
-        var anyOfModules = isMineRequest || isDashboardRequest || isNotificationsRequest || isStartingCashRequest || isProbeRequest;
+        var anyOfModules = isMineRequest || isDashboardRequest || isNotificationsRequest || isStartingCashRequest || isProbeRequest || isManageRequest;
         string[] modulesToValidate = isMineRequest
             ? [.. PosModules, LocationManagementModule]
             : isDashboardRequest
@@ -180,7 +190,7 @@ public sealed class PortalSessionMiddleware
             ? [OrderManagementModule, StockManagementModule]
             : isStartingCashRequest
             ? [SalesProcessingModule, OrderManagementModule]
-            : isProbeRequest
+            : isProbeRequest || isManageRequest
             ? [.. PosModules, LocationManagementModule, DashboardModule]
             : [requiredModule];
 
@@ -324,7 +334,13 @@ public sealed class PortalSessionMiddleware
             return;
         }
 
-        if (!isProbeRequest && !RoleMayUseModule(role, validatedModule))
+        if (isManageRequest && !ManageRoles.Contains(role))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Only the General Manager and the Managers they allow can open Settings.");
+            return;
+        }
+
+        if (!isProbeRequest && !isManageRequest && !RoleMayUseModule(role, validatedModule))
         {
             await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Your POS role does not allow access to this module.");
             return;
@@ -434,7 +450,8 @@ public sealed class PortalSessionMiddleware
             return DashboardModule;
         if (path.Equals(ProbeRunPath, StringComparison.OrdinalIgnoreCase) || path.Equals(ProbeModelCheckPath, StringComparison.OrdinalIgnoreCase))
             return null; // the scheduler's own secret; see ProbeRunController and ProbeModelCheckController
-        if (path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase))
+        if (path.StartsWithSegments(ProbePath, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWithSegments(ManagePath, StringComparison.OrdinalIgnoreCase))
             return SalesReportsModule; // validated against any POS Module; see InvokeAsync
         if (path.StartsWithSegments(NotificationsPath, StringComparison.OrdinalIgnoreCase))
             return OrderManagementModule; // validated against both bell Modules; see InvokeAsync

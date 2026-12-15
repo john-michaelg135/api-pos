@@ -21,7 +21,8 @@ public static class ProbeAnomalyEngine
     public const int EngineVersion = 1;
 
     // ── Business constants (keep in step with OrderEntryService) ──
-    public const double InstitutionalMinKg = 20.0;
+    // The minimum Sales Processing enforces now (web-pos#164: set on Manage → Settings → Orders).
+    public static double InstitutionalMinKg => Applications.Services.InstitutionalMinimumWeight.Kg;
     public const double DownpaymentShare = 0.5;
     public const double PesoTolerance = 1.0;
 
