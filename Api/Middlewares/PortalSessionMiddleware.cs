@@ -190,8 +190,12 @@ public sealed class PortalSessionMiddleware
             ? [OrderManagementModule, StockManagementModule]
             : isStartingCashRequest
             ? [SalesProcessingModule, OrderManagementModule]
-            : isProbeRequest || isManageRequest
+            : isProbeRequest
             ? [.. PosModules, LocationManagementModule, DashboardModule]
+            // Manage's Roles (General Manager, Manager, POS Manager) can never hold the Dashboard, so it isn't asked:
+            // one Portal question fewer on every Settings request.
+            : isManageRequest
+            ? [.. PosModules, LocationManagementModule]
             : [requiredModule];
 
         // Issue #70: every Portal refusal is logged as "Denied a System request", so only ask what could be

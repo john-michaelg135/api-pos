@@ -8,6 +8,7 @@ using Domains.Entities;
 using Infrastructures.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -159,11 +160,20 @@ public sealed class ManageSettingsService
     private readonly IAuditLogService _audit;
     private readonly IPortalUserDirectory? _directory;
     private readonly TimeProvider _clock;
+    private readonly IMemoryCache? _cache;
+
+    /// <summary>
+    /// How long the Access subtab reuses the Enterprise Portal's staff list. A Manager added in the Portal shows up
+    /// within this time; a grant is always checked against a fresh lookup when it is saved.
+    /// </summary>
+    public static readonly TimeSpan DirectoryCacheFor = TimeSpan.FromSeconds(60);
+    private const string DirectoryCacheKey = "manage:portal-directory";
 
     public ManageSettingsService(
         PosDbContext db, IHttpContextAccessor http, IAuditLogService audit,
-        IPortalUserDirectory? directory = null, TimeProvider? clock = null)
+        IPortalUserDirectory? directory = null, TimeProvider? clock = null, IMemoryCache? cache = null)
     {
+        _cache = cache;
         _db = db;
         _http = http;
         _audit = audit;
@@ -438,7 +448,7 @@ public sealed class ManageSettingsService
     public async Task<ManagerGrantListDto> ListGrantsAsync(CancellationToken ct = default)
     {
         var grants = await _db.ManageAccessGrants.AsNoTracking().ToDictionaryAsync(g => g.PortalUserId, ct);
-        var managers = _directory is null ? [] : await _directory.ListEligiblePosUsersAsync(ct);
+        var managers = _directory is null ? [] : await DirectoryAsync(ct);
 
         return new ManagerGrantListDto
         {
@@ -463,6 +473,15 @@ public sealed class ManageSettingsService
                 .OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
         };
+    }
+
+    /// <summary>The Portal's staff list, reused for <see cref="DirectoryCacheFor"/> so the Access subtab opens without waiting on it.</summary>
+    private async Task<IReadOnlyList<PortalPosUser>> DirectoryAsync(CancellationToken ct)
+    {
+        if (_cache?.TryGetValue(DirectoryCacheKey, out IReadOnlyList<PortalPosUser>? kept) == true && kept is not null) return kept;
+        var fresh = await _directory!.ListEligiblePosUsersAsync(ct);
+        _cache?.Set(DirectoryCacheKey, fresh, DirectoryCacheFor);
+        return fresh;
     }
 
     /// <summary>

@@ -70,7 +70,8 @@ builder.Services.AddScoped<Applications.Manage.ManageSettingsService>(sp => new(
     sp.GetRequiredService<Infrastructures.Persistence.PosDbContext>(),
     sp.GetRequiredService<IHttpContextAccessor>(),
     sp.GetRequiredService<Applications.Interfaces.IAuditLogService>(),
-    sp.GetRequiredService<Applications.Interfaces.IPortalUserDirectory>()));
+    sp.GetRequiredService<Applications.Interfaces.IPortalUserDirectory>(),
+    cache: sp.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>()));
 builder.Services.AddHostedService<Applications.Manage.PosSettingsRefresher>(); // saved minimum weight and low-stock level
 builder.Services.AddScoped<ILocationService, LocationService>();
 builder.Services.AddScoped<IPortalUserDirectory, PortalUserDirectory>();
