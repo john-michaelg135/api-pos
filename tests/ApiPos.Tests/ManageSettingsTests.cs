@@ -27,6 +27,8 @@ public sealed class ManageSettingsTests : IDisposable
     private static readonly CurrentUserContext Paolo = Staff("portal-paolo", "Paolo Reyes", "POS Manager");
     private static readonly CurrentUserContext Cass = Staff("portal-cass", "Cass Lim", "Cashier");
     private static readonly CurrentUserContext Owner = Staff("portal-ceo", "Olivia Tan", "CEO", super: true);
+    private static readonly CurrentUserContext Admin = Staff("portal-admin", "Ada Okafor", "Admin", super: true);
+    private static readonly CurrentUserContext LegacyAdmin = Staff("portal-sa", "Sam Uy", "Super Admin", super: true);
 
     private readonly PosHarness _pos = new();
     private readonly FakeStaffDirectory _directory = new(
@@ -64,8 +66,12 @@ public sealed class ManageSettingsTests : IDisposable
         Assert.Equal(["orders", "stocks", "reports", "pricing", "access"], (await As(Gm).AccessAsync()).Subtabs);
         Assert.Empty((await As(Mara).AccessAsync()).Subtabs);
         Assert.Empty((await As(Cass).AccessAsync()).Subtabs);
-        // The Owner keeps what they had: Product Management's pricing, not Manage (no decision changed that).
+        // Admin opens everything like the General Manager (decided 2026-12-15); the CEO, the Owner, has no Manage.
+        Assert.Equal(["orders", "stocks", "reports", "pricing", "access"], (await As(Admin).AccessAsync()).Subtabs);
+        Assert.True((await As(Admin).AccessAsync()).IsGeneralManager);
+        Assert.Equal(5, (await As(LegacyAdmin).AccessAsync()).Subtabs.Count);
         Assert.Empty((await As(Owner).AccessAsync()).Subtabs);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await As(Owner).RefuseAsync(ManageSubtabs.Orders))!.Value.Status);
 
         Assert.Equal(StatusCodes.Status403Forbidden, (await As(Mara).RefuseAsync(ManageSubtabs.Orders))!.Value.Status);
         Assert.Equal(StatusCodes.Status401Unauthorized, (await As(null).RefuseAsync(ManageSubtabs.Orders))!.Value.Status);
@@ -254,5 +260,32 @@ public sealed class ManageSettingsTests : IDisposable
         await Gm2().SaveGrantAsync("portal-mara", new SaveManagerGrantDto { Subtabs = ["orders"] });
         Assert.Equal(["orders"], (await Gm2().ListGrantsAsync()).Managers[0].Subtabs);
         Assert.Equal(1, directory.Lists);
+    }
+
+    [Fact]
+    public async Task An_admin_changes_settings_and_grants_like_the_general_manager_and_the_ceo_cannot()
+    {
+        Assert.Equal(25, (await As(Admin).SaveOrdersAsync(new SaveOrdersSettingDto { MinimumKg = 25 })).Value!.MinimumKg);
+        Assert.Equal("Monday", (await As(Admin).SaveReportsAsync(new SaveReportsSettingDto { Days = ["Monday"] })).Value!.Summary);
+        Assert.Equal("Ada Okafor", (await As(Gm).ReportHistoryAsync()).Single().ActorName);
+
+        var grant = await As(Admin).SaveGrantAsync("portal-paolo", new SaveManagerGrantDto { Subtabs = ["stocks"] });
+        Assert.Equal(["stocks"], grant.Value!.Subtabs);
+        Assert.Equal(["stocks"], (await As(Paolo).AccessAsync()).Subtabs);
+        Assert.Equal(2, (await As(Admin).ListGrantsAsync()).Managers.Count);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, (await As(Owner).SaveOrdersAsync(new SaveOrdersSettingDto { MinimumKg = 30 })).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            (await As(Owner).SaveGrantAsync("portal-paolo", new SaveManagerGrantDto { Subtabs = [] })).Status);
+        Assert.Equal(25, InstitutionalMinimumWeight.Kg);
+
+        _pos.Db.SeniorPwdDiscountSettings.Add(new SeniorPwdDiscountSetting());
+        _pos.Db.SaveChanges();
+        var rules = new SeniorPwdDiscountService(_pos.Db, _pos.Accessor, _pos.Audit);
+        _pos.SignIn(Admin);
+        Assert.NotNull((await rules.SaveAsync(new SaveSeniorPwdDiscountDto { Kind = Json("percent"), Amount = Json("8"), Limit = Json("200"), Per = Json("week") })).Saved);
+        _pos.SignIn(Owner);
+        Assert.Equal(StatusCodes.Status403Forbidden,
+            (await rules.SaveAsync(new SaveSeniorPwdDiscountDto { Kind = Json("percent"), Amount = Json("9"), Limit = Json("200"), Per = Json("week") })).Status);
     }
 }

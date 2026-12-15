@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace Api.Controllers;
 
 /// <summary>
-/// Manage → Settings (web-pos#164). Belongs to no Portal Module: PortalSessionMiddleware lets the General Manager,
+/// Manage → Settings (web-pos#164). Belongs to no Portal Module: PortalSessionMiddleware lets the General Manager, Admins,
 /// Managers and POS Managers through, and each action here checks the subtab against the caller's grant, so a
 /// direct request for a subtab the General Manager hasn't granted is refused with 403.
 /// </summary>
@@ -98,7 +98,7 @@ public class ManageSettingsController : ControllerBase
         return result.Saved is { } saved ? Ok(saved) : StatusCode(result.Status, new { message = result.Reason });
     }
 
-    // ── Access: General Manager only ──
+    // ── Access: General Manager and Admin only ──
 
     [HttpGet("access/grants")]
     public async Task<IActionResult> Grants()

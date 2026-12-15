@@ -32,11 +32,14 @@ public sealed class PortalSessionMiddleware
     // Manage → Settings (web-pos#164) belongs to no Module either: the General Manager, and Managers the General
     // Manager granted, by Role. ManageSettingsController checks each subtab against the caller's grant.
     private const string ManagePath = "/api-pos/manage";
+    // Admin opens it like the General Manager; the CEO (the Owner) doesn't.
     private static readonly HashSet<string> ManageRoles = new(StringComparer.Ordinal)
     {
         "Manager",
         "POS Manager",
         "General Manager",
+        "Admin",
+        "Super Admin",
     };
     private const string DashboardModule = "Dashboard";
     private const string LocationManagementModule = "Location Management";
@@ -190,12 +193,10 @@ public sealed class PortalSessionMiddleware
             ? [OrderManagementModule, StockManagementModule]
             : isStartingCashRequest
             ? [SalesProcessingModule, OrderManagementModule]
-            : isProbeRequest
+            // An Admin may hold only the Dashboard, so Manage asks it too. Once the Role is remembered, Modules it can
+            // never use (the Dashboard for a General Manager or Manager) are dropped before asking; see below.
+            : isProbeRequest || isManageRequest
             ? [.. PosModules, LocationManagementModule, DashboardModule]
-            // Manage's Roles (General Manager, Manager, POS Manager) can never hold the Dashboard, so it isn't asked:
-            // one Portal question fewer on every Settings request.
-            : isManageRequest
-            ? [.. PosModules, LocationManagementModule]
             : [requiredModule];
 
         // Issue #70: every Portal refusal is logged as "Denied a System request", so only ask what could be
@@ -340,7 +341,7 @@ public sealed class PortalSessionMiddleware
 
         if (isManageRequest && !ManageRoles.Contains(role))
         {
-            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Only the General Manager and the Managers they allow can open Settings.");
+            await WriteErrorAsync(context, StatusCodes.Status403Forbidden, "Only the General Manager, Admins and the Managers they allow can open Settings.");
             return;
         }
 

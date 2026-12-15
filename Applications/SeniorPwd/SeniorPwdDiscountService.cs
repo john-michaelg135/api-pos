@@ -73,11 +73,11 @@ public class SeniorPwdDiscountService
     {
         var user = _http.HttpContext?.GetCurrentUser();
         if (user is null) return SeniorPwdRuleSaveResult.Fail("A valid POS session is required.", StatusCodes.Status401Unauthorized);
-        // web-pos#164: changed only on Manage → Settings → Pricing, by the General Manager or a Manager they granted
+        // web-pos#164: changed only on Manage → Settings → Pricing, by the General Manager, an Admin, or a Manager granted
         // Pricing. Every route that saves the rule comes through here, so the old Product Management address follows too.
         if (!await MayChangeRuleAsync(user))
             return SeniorPwdRuleSaveResult.Fail(
-                "Only the General Manager, or a Manager they allow on Settings → Pricing, can change the Senior/PWD discount.",
+                "Only the General Manager, an Admin, or a Manager they allow on Settings → Pricing, can change the Senior/PWD discount.",
                 StatusCodes.Status403Forbidden);
 
         var parsed = SeniorPwdDiscountRule.Parse(input.Kind, input.Amount, input.Limit, input.Per);
@@ -131,7 +131,7 @@ public class SeniorPwdDiscountService
 
     private async Task<bool> MayChangeRuleAsync(CurrentUserContext user)
     {
-        if (user.Role == Manage.ManageSubtabs.GeneralManagerRole) return true;
+        if (Manage.ManageSubtabs.HasFullAccess(user)) return true;
         if (!Manage.ManageSubtabs.IsManager(user.Role) || string.IsNullOrWhiteSpace(user.PortalUserId)) return false;
         var granted = await _db.ManageAccessGrants.AsNoTracking()
             .Where(g => g.PortalUserId == user.PortalUserId).Select(g => g.Subtabs).FirstOrDefaultAsync();
