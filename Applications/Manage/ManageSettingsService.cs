@@ -36,7 +36,13 @@ public static class ManageSubtabs
     public const string GeneralManagerRole = "General Manager";
     public static readonly string[] ManagerRoles = ["Manager", "POS Manager"];
 
-    public static bool IsGeneralManager(CurrentUserContext? user) => user?.Role == GeneralManagerRole;
+    /// <summary>
+    /// The Roles that open every subtab and manage grants: the General Manager, and Admin (the Portal's old name
+    /// "Super Admin" included). The CEO, the Owner, has no Manage at all.
+    /// </summary>
+    public static readonly string[] FullAccessRoles = [GeneralManagerRole, "Admin", "Super Admin"];
+
+    public static bool HasFullAccess(CurrentUserContext? user) => user?.Role is { } role && FullAccessRoles.Contains(role);
     public static bool IsManager(string? role) => role is not null && ManagerRoles.Contains(role);
 
     /// <summary>Grantable keys from a stored or requested list, deduplicated and in page order; anything else is dropped.</summary>
@@ -119,6 +125,7 @@ public sealed class ReportScheduleChangeDto
 public sealed class ManageAccessDto
 {
     public string Role { get; set; } = string.Empty;
+    /// <summary>True for the General Manager and Admin: every subtab, and they manage the grants.</summary>
     public bool IsGeneralManager { get; set; }
     public List<string> Subtabs { get; set; } = [];
 }
@@ -190,7 +197,7 @@ public sealed class ManageSettingsService
     public async Task<string[]> SubtabsForAsync(CurrentUserContext? user, CancellationToken ct = default)
     {
         if (user is null) return [];
-        if (ManageSubtabs.IsGeneralManager(user)) return ManageSubtabs.All;
+        if (ManageSubtabs.HasFullAccess(user)) return ManageSubtabs.All;
         if (!ManageSubtabs.IsManager(user.Role) || string.IsNullOrWhiteSpace(user.PortalUserId)) return [];
 
         var stored = await _db.ManageAccessGrants.AsNoTracking()
@@ -206,7 +213,7 @@ public sealed class ManageSettingsService
         return new ManageAccessDto
         {
             Role = user?.Role ?? string.Empty,
-            IsGeneralManager = ManageSubtabs.IsGeneralManager(user),
+            IsGeneralManager = ManageSubtabs.HasFullAccess(user),
             Subtabs = [.. await SubtabsForAsync(user, ct)],
         };
     }
@@ -218,8 +225,8 @@ public sealed class ManageSettingsService
         if (user is null) return (StatusCodes.Status401Unauthorized, "A valid POS session is required.");
         if ((await SubtabsForAsync(user, ct)).Contains(subtab)) return null;
         return (StatusCodes.Status403Forbidden, subtab == ManageSubtabs.Access
-            ? "Only the General Manager can manage access to Settings."
-            : "You don't have access to this part of Settings. Ask the General Manager.");
+            ? "Only the General Manager or an Admin can manage access to Settings."
+            : "You don't have access to this part of Settings. Ask the General Manager or an Admin.");
     }
 
     // ── The settings row ──
@@ -485,7 +492,7 @@ public sealed class ManageSettingsService
     }
 
     /// <summary>
-    /// Sets one Manager's subtabs (an empty list revokes everything). General Manager only; the target must be a
+    /// Sets one Manager's subtabs (an empty list revokes everything). General Manager or Admin only; the target must be a
     /// Manager the Enterprise Portal lists for POS, and only grantable subtabs are accepted, so no request can hand
     /// out Access, Reports or General Manager rights, nor grant anything to the caller.
     /// </summary>
@@ -498,7 +505,7 @@ public sealed class ManageSettingsService
         var notGrantable = requested.FirstOrDefault(s => !ManageSubtabs.Grantable.Contains(s));
         if (notGrantable is not null)
             return ManageResult<ManagerGrantDto>.Fail(notGrantable is ManageSubtabs.Access or ManageSubtabs.Reports
-                ? $"{char.ToUpperInvariant(notGrantable[0])}{notGrantable[1..]} stays with the General Manager and can't be granted."
+                ? $"{char.ToUpperInvariant(notGrantable[0])}{notGrantable[1..]} stays with the General Manager and Admin and can't be granted."
                 : $"\"{notGrantable}\" is not a part of Settings.");
 
         var self = User!;
