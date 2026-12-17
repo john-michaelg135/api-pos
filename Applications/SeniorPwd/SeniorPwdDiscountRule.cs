@@ -194,6 +194,28 @@ public static class SeniorPwdIds
     public static string Key(string idNumber) =>
         new(idNumber.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
 
+    public const int MaxVerificationUrlLength = 2048;
+
+    /// <summary>
+    /// web-pos#168: the optional link from the ID's QR code, trimmed, or null when none was given. Only an absolute
+    /// http(s) address without a user name or password is kept; anything else is refused in plain words. The POS
+    /// never opens or fetches it.
+    /// </summary>
+    public static string? NormalizeVerificationUrl(string? url)
+    {
+        var text = url?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        if (text.Length > MaxVerificationUrlLength)
+            throw new InvalidOperationException($"The verification link can be at most {MaxVerificationUrlLength} characters.");
+        if (text.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+            || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            || string.IsNullOrEmpty(uri.Host)
+            || !string.IsNullOrEmpty(uri.UserInfo))
+            throw new InvalidOperationException("The verification link must be a web address starting with https:// or http://.");
+        return text;
+    }
+
     /// <summary>"••••4567": what receipts and screens other than checkout show of an ID number.</summary>
     public static string? Masked(string? idNumber)
     {

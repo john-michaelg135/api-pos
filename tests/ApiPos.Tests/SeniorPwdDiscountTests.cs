@@ -305,6 +305,48 @@ public class SeniorPwdDiscountTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => pos.Orders.CreateOrderAsync(bad));
     }
 
+    // ── web-pos#168: the verification link from the ID's QR code ─────
+
+    [Fact]
+    public async Task A_sale_keeps_the_verification_link_from_the_IDs_QR_code()
+    {
+        using var pos = new Pos();
+        var withLink = Sale((11, 1));
+        withLink.SeniorPwdVerificationUrl = "  https://registry.example.test/verify?id=TEST-0001  ";
+        var sale = await pos.Orders.CreateOrderAsync(withLink);
+        Assert.Equal("https://registry.example.test/verify?id=TEST-0001",
+            pos.H.Db.Orders.Single(o => o.OrderId == sale.OrderId).SeniorPwdVerificationUrl);
+
+        var withoutLink = Sale((11, 1));
+        withoutLink.SeniorPwdId = "SC-0002-555";
+        withoutLink.SeniorPwdVerificationUrl = " ";
+        var plain = await pos.Orders.CreateOrderAsync(withoutLink);
+        Assert.Null(pos.H.Db.Orders.Single(o => o.OrderId == plain.OrderId).SeniorPwdVerificationUrl);
+    }
+
+    [Theory]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("ftp://registry.example.test/file")]
+    [InlineData("registry.example.test/verify")]
+    [InlineData("https://user:secret@registry.example.test/")]
+    [InlineData("https://registry.example.test/a b")]
+    public async Task A_verification_link_that_is_not_a_plain_web_address_is_refused(string url)
+    {
+        using var pos = new Pos();
+        var bad = Sale((11, 1));
+        bad.SeniorPwdVerificationUrl = url;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pos.Orders.CreateOrderAsync(bad));
+        Assert.Empty(pos.H.Db.Orders);
+    }
+
+    [Fact]
+    public void A_verification_link_over_2048_characters_is_refused()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            SeniorPwdIds.NormalizeVerificationUrl("https://registry.example.test/" + new string('a', 2048)));
+        Assert.Null(SeniorPwdIds.NormalizeVerificationUrl(null));
+    }
+
     [Fact]
     public async Task A_changed_total_is_refused_with_the_new_quote_before_any_money_is_taken()
     {

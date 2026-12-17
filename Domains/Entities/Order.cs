@@ -31,6 +31,11 @@ public class Order
     public string? SeniorPwdCity { get; set; }
     public string? SeniorPwdProvince { get; set; }
     public string? SeniorPwdZipCode { get; set; }
+    /// <summary>
+    /// web-pos#168: the link read from the ID's QR code, kept so the ID can be checked against its issuer's
+    /// registry later. Optional; never opened or fetched by the POS.
+    /// </summary>
+    public string? SeniorPwdVerificationUrl { get; set; }
 
     // Senior/PWD discount applied at checkout (issue #17). Saved with the sale so receipts,
     // reprints and refunds keep the rule the order was placed under. Null on older orders

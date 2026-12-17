@@ -575,6 +575,10 @@ namespace api_pos.Migrations
                         .HasMaxLength(10)
                         .HasColumnType("character varying(10)");
 
+                    b.Property<string>("SeniorPwdVerificationUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
                     b.Property<string>("SeniorPwdZipCode")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");

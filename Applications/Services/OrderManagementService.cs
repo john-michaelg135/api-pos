@@ -2073,6 +2073,7 @@ public class OrderManagementService : IOrderManagementService
             SeniorPwdCity         = order.SeniorPwdCity,
             SeniorPwdProvince     = order.SeniorPwdProvince,
             SeniorPwdZipCode      = order.SeniorPwdZipCode,
+            SeniorPwdVerificationUrl = order.SeniorPwdVerificationUrl,
             SubmittedBy           = order.SubmittedBy,
             ApprovedBy            = order.ApprovedBy,
             ApprovedAt            = order.ApprovedAt,

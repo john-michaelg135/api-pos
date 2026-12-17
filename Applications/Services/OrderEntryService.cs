@@ -234,6 +234,7 @@ public class OrderEntryService : IOrderEntryService
         }
 
         var seniorPwd = dto.ApplyPwdDiscount ? RequireSeniorPwdCustomer(dto) : null;
+        var verificationUrl = dto.ApplyPwdDiscount ? SeniorPwdIds.NormalizeVerificationUrl(dto.SeniorPwdVerificationUrl) : null;
 
         // Generate order number: ORD-YYYYMMDD-####
         var orderNumber = await GenerateOrderNumberAsync(now);
@@ -313,6 +314,7 @@ public class OrderEntryService : IOrderEntryService
             order.SeniorPwdCity = dto.SeniorPwdCity;
             order.SeniorPwdProvince = dto.SeniorPwdProvince;
             order.SeniorPwdZipCode = dto.SeniorPwdZipCode;
+            order.SeniorPwdVerificationUrl = verificationUrl;
             order.SeniorPwdType = who.Type;
             order.SeniorPwdIdKey = who.IdKey;
             order.SeniorPwdDiscountKind = rule.Kind;
