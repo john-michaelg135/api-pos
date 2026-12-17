@@ -150,6 +150,7 @@ public partial class PosDbContext : DbContext
             entity.Property(e => e.SeniorPwdCity).HasMaxLength(100);
             entity.Property(e => e.SeniorPwdProvince).HasMaxLength(100);
             entity.Property(e => e.SeniorPwdZipCode).HasMaxLength(20);
+            entity.Property(e => e.SeniorPwdVerificationUrl).HasMaxLength(2048); // SeniorPwdIds.MaxVerificationUrlLength
             entity.Property(e => e.SeniorPwdType).HasMaxLength(10);
             entity.Property(e => e.SeniorPwdIdKey).HasMaxLength(30);
             entity.Property(e => e.SeniorPwdDiscountKind).HasMaxLength(10);

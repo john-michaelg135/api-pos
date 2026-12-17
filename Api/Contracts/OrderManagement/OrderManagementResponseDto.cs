@@ -40,6 +40,11 @@ public class OrderManagementResponseDto
     public string? SeniorPwdCity { get; set; }
     public string? SeniorPwdProvince { get; set; }
     public string? SeniorPwdZipCode { get; set; }
+    /// <summary>
+    /// web-pos#168: the link read from the ID's QR code, kept so the ID can be checked against its issuer's
+    /// registry later. Optional; never opened or fetched by the POS.
+    /// </summary>
+    public string? SeniorPwdVerificationUrl { get; set; }
     // Issue #17: the discount saved with the sale; null when none or on older (20%) orders.
     public string? SeniorPwdType { get; set; }
     public string? SeniorPwdIdMasked { get; set; }
